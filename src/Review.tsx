@@ -1,0 +1,859 @@
+import { Chess } from 'chess.js'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Board } from './Board'
+import type { BoardArrow, SquareBadge } from './Board'
+import { Coach } from './Coach'
+import { buildPosition, fromUci, toUci } from './chess'
+import type { Color, GameRecord, MoveInput, Square } from './chess'
+import { createEngine } from './engine'
+import type { EngineLine, EngineResult } from './engine'
+import { t } from './i18n'
+import { IconChevronLeft, IconChevronRight, IconFlip, IconPlay, IconRefresh, IconSparkles, IconUndo, IconX } from './Icons'
+import { upsertMistake } from './mistakes'
+import { detectOpening } from './openings'
+import { classifyReviewedMove, computePhaseAccuracy, estimateGameElo, explainReviewedMove, moveClassMeta } from './reviewInsights'
+import type { MoveClass } from './reviewInsights'
+import { loadReview, rememberReview, rememberReviewRetry } from './reviewStats'
+import type { SavedReview } from './reviewStats'
+import type { AppSettings } from './settings'
+
+function whiteCp(score: EngineResult['score'] | undefined, turn: Color): number | null {
+  if (!score) return null
+  if (score.kind === 'mate') {
+    const whiteMate = turn === 'w' ? score.value : -score.value
+    return whiteMate >= 0 ? 1000 : -1000
+  }
+  return turn === 'w' ? score.value : -score.value
+}
+
+function formatScore(score: EngineResult['score'] | undefined, turn: Color): string {
+  if (!score) return '—'
+  const whiteScore = turn === 'w' ? score.value : -score.value
+  const sign = whiteScore > 0 ? '+' : ''
+  return score.kind === 'mate' ? `${sign}M${whiteScore}` : `${sign}${(whiteScore / 100).toFixed(2)}`
+}
+
+function whiteWinPct(cp: number | null): number {
+  if (cp === null) return 50
+  const clamped = Math.max(-1000, Math.min(1000, cp))
+  return 50 + 50 * Math.tanh(clamped / 400)
+}
+
+function accuracyFromAcpl(acpl: number): number {
+  return Math.max(0, Math.min(100, Math.round(100 * Math.exp(-0.004 * acpl))))
+}
+
+function lossForRecord(record: SavedReview | undefined): number | null {
+  const before = record?.before.score
+  const after = record?.after?.score
+  if (before?.kind !== 'cp' || after?.kind !== 'cp') return null
+  return Math.max(0, before.value + after.value)
+}
+
+export function Review({
+  game,
+  settings,
+  initialFen,
+  onPlayFromFen,
+  onBack,
+}: {
+  game: GameRecord
+  settings: AppSettings
+  initialFen?: string
+  onPlayFromFen: (fen: string) => void
+  onBack: () => void
+}) {
+  const lang = settings.language
+  const [mode, setMode] = useState<'review' | 'sandbox'>(initialFen ? 'sandbox' : 'review')
+  const [ply, setPly] = useState(0)
+  const [orientation, setOrientation] = useState<Color>(game.playerColor ?? 'w')
+  const [depth, setDepth] = useState(Math.min(14, Math.max(8, settings.defaultEngineDepth)))
+  const [multiPv, setMultiPv] = useState(3)
+  const [results, setResults] = useState<Record<number, SavedReview>>({})
+  const [busyPly, setBusyPly] = useState<number | null>(null)
+  const [fullProgress, setFullProgress] = useState<{ current: number; total: number } | null>(null)
+  const [error, setError] = useState('')
+  const [retryMessage, setRetryMessage] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const [showLine, setShowLine] = useState(true)
+
+  // Free analysis sandbox state
+  const startSandboxFen = initialFen ?? buildPosition(game, game.moves.length).fen()
+  const [sandboxBaseFen, setSandboxBaseFen] = useState(startSandboxFen)
+  const [sandboxMoves, setSandboxMoves] = useState<MoveInput[]>([])
+  const [sandboxFenInput, setSandboxFenInput] = useState(startSandboxFen)
+  const [sandboxResult, setSandboxResult] = useState<EngineResult | null>(null)
+  const [sandboxBusy, setSandboxBusy] = useState(false)
+  const [threatArrow, setThreatArrow] = useState<BoardArrow | null>(null)
+  const [branches, setBranches] = useState<Array<{ id: string; name: string; moves: MoveInput[] }>>([])
+
+  const engine = useRef<ReturnType<typeof createEngine> | null>(null)
+  const generation = useRef(0)
+
+  const livePosition = useMemo(() => buildPosition(game), [game])
+  const notation = useMemo(() => livePosition.history(), [livePosition])
+  const reviewOpening = useMemo(() => detectOpening(notation), [notation])
+  const position = useMemo(() => buildPosition(game, ply), [game, ply])
+  const played = game.moves[ply]
+  const signature = `${position.fen()} ${played ? toUci(played) : ''}`
+
+  const sandboxPos = useMemo(() => {
+    try {
+      const c = new Chess(sandboxBaseFen)
+      for (const m of sandboxMoves) c.move(m)
+      return c
+    } catch {
+      return new Chess()
+    }
+  }, [sandboxBaseFen, sandboxMoves])
+
+  const allRecords = useMemo(() => {
+    const map: Record<number, SavedReview> = {}
+    const total = game.moves.length
+    for (let i = 0; i <= total; i += 1) {
+      const pos = buildPosition(game, i)
+      const mv = game.moves[i]
+      const sig = `${pos.fen()} ${mv ? toUci(mv) : ''}`
+      const saved = results[i] ?? loadReview(game.id, i, sig)
+      if (saved) map[i] = saved
+    }
+    return map
+  }, [game, results])
+
+  const activeResult = mode === 'sandbox' ? sandboxResult : allRecords[ply]?.before
+  const activeTurn: Color = mode === 'sandbox' ? sandboxPos.turn() : position.turn()
+  const record = allRecords[ply]
+  const beforeScore = record?.before.score
+  const afterScore = record?.after?.score
+  const loss = lossForRecord(record)
+  const currentWhiteCp = whiteCp(activeResult?.score, activeTurn)
+  const barPct = whiteWinPct(currentWhiteCp)
+
+  const summary = useMemo(() => {
+    let wLoss = 0
+    let wCount = 0
+    let bLoss = 0
+    let bCount = 0
+    const allLosses: Array<{ ply: number; lossCp: number }> = []
+    const keyMoments: Array<{ ply: number; san: string; cls: MoveClass }> = []
+    const counts: Partial<Record<MoveClass, number>> = {}
+    for (let i = 0; i < game.moves.length; i += 1) {
+      const l = lossForRecord(allRecords[i])
+      if (l === null) continue
+      const cls = classifyReviewedMove({
+        lossCp: l,
+        isBook: Boolean(reviewOpening && i < reviewOpening.moves.length),
+        playedUci: game.moves[i] ? toUci(game.moves[i]) : undefined,
+        bestUci: allRecords[i]?.before.bestMove,
+      })
+      counts[cls] = (counts[cls] ?? 0) + 1
+      allLosses.push({ ply: i, lossCp: l })
+      if (cls === 'inaccuracy' || cls === 'mistake' || cls === 'blunder') {
+        keyMoments.push({ ply: i, san: notation[i] ?? toUci(game.moves[i]), cls })
+      }
+      if (i % 2 === 0) {
+        wLoss += l
+        wCount += 1
+      } else {
+        bLoss += l
+        bCount += 1
+      }
+    }
+    const whiteAcc = wCount > 0 ? accuracyFromAcpl(wLoss / wCount) : null
+    const blackAcc = bCount > 0 ? accuracyFromAcpl(bLoss / bCount) : null
+    return {
+      whiteAcc,
+      blackAcc,
+      whiteElo: whiteAcc !== null ? estimateGameElo(whiteAcc) : null,
+      blackElo: blackAcc !== null ? estimateGameElo(blackAcc) : null,
+      phases: computePhaseAccuracy(allLosses, game.moves.length),
+      keyMoments,
+      counts,
+      total: wCount + bCount,
+    }
+  }, [allRecords, game.moves, notation, reviewOpening])
+
+  const graphPoints = useMemo(() => {
+    const pts: Array<{ ply: number; cp: number }> = []
+    for (let i = 0; i < game.moves.length; i += 1) {
+      const rec = allRecords[i]
+      if (!rec) continue
+      const cp = whiteCp(rec.before.score, i % 2 === 0 ? 'w' : 'b')
+      if (cp !== null) pts.push({ ply: i, cp })
+    }
+    return pts
+  }, [allRecords, game.moves.length])
+
+  useEffect(
+    () => () => {
+      generation.current += 1
+      engine.current?.dispose()
+    },
+    [],
+  )
+
+  function cancelWork() {
+    generation.current += 1
+    engine.current?.cancel()
+    setBusyPly(null)
+    setSandboxBusy(false)
+    setFullProgress(null)
+  }
+
+  function navigate(target: number) {
+    const next = Math.max(0, Math.min(target, game.moves.length))
+    if (fullProgress === null) cancelWork()
+    setError('')
+    setRetrying(false)
+    setRetryMessage('')
+    setThreatArrow(null)
+    setPly(next)
+  }
+
+  async function analyzeSingle() {
+    const request = ++generation.current
+    setBusyPly(ply)
+    setError('')
+    try {
+      const worker = (engine.current ??= createEngine())
+      const fen = buildPosition(game, 0).fen()
+      const moves = game.moves.slice(0, ply).map(toUci)
+      const before = await worker.search({ fen, moves, depth, multiPv })
+      if (request !== generation.current) return
+      const after = played ? await worker.search({ fen, moves: [...moves, toUci(played)], depth }) : null
+      if (request === generation.current) {
+        if (!rememberReview(game.id, ply, signature, { before, after })) setError(t(lang, 'saveError'))
+        const cpLoss = lossForRecord({ before, after })
+        if (cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+          upsertMistake({
+            fen: position.fen(),
+            bestMove: before.bestMove,
+            playedMove: played ? toUci(played) : undefined,
+            lossCp: cpLoss,
+            source: 'review',
+            label: `${notation[ply] ?? ''} (${classifyReviewedMove({ lossCp: cpLoss })})`,
+          })
+        }
+        setResults((previous) => ({ ...previous, [ply]: { before, after } }))
+      }
+    } catch (problem) {
+      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+    } finally {
+      if (request === generation.current) setBusyPly(null)
+    }
+  }
+
+  async function analyzeSandbox() {
+    const request = ++generation.current
+    setSandboxBusy(true)
+    setError('')
+    try {
+      const worker = (engine.current ??= createEngine())
+      const res = await worker.search({
+        fen: sandboxBaseFen,
+        moves: sandboxMoves.map(toUci),
+        depth,
+        multiPv,
+      })
+      if (request === generation.current) setSandboxResult(res)
+    } catch (problem) {
+      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+    } finally {
+      if (request === generation.current) setSandboxBusy(false)
+    }
+  }
+
+  async function analyzeFullGame() {
+    if (game.moves.length === 0) return
+    const request = ++generation.current
+    const total = game.moves.length
+    setError('')
+    setFullProgress({ current: 0, total })
+    try {
+      const worker = (engine.current ??= createEngine())
+      const startFen = buildPosition(game, 0).fen()
+      const uciMoves = game.moves.map(toUci)
+      const evals: EngineResult[] = []
+      for (let i = 0; i <= total; i += 1) {
+        if (request !== generation.current) return
+        setFullProgress({ current: Math.min(i + 1, total), total })
+        evals.push(await worker.search({ fen: startFen, moves: uciMoves.slice(0, i), depth: 9 }))
+      }
+      const batch: Record<number, SavedReview> = {}
+      for (let i = 0; i < total; i += 1) {
+        const before = evals[i]
+        const after = evals[i + 1]
+        const pos = buildPosition(game, i)
+        rememberReview(game.id, i, `${pos.fen()} ${uciMoves[i]}`, { before, after })
+        const cpLoss = lossForRecord({ before, after })
+        if (cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+          upsertMistake({
+            fen: pos.fen(),
+            bestMove: before.bestMove,
+            playedMove: uciMoves[i],
+            lossCp: cpLoss,
+            source: 'review',
+            label: `${notation[i] ?? uciMoves[i]} (${classifyReviewedMove({ lossCp: cpLoss })})`,
+          })
+        }
+        batch[i] = { before, after }
+      }
+      if (request === generation.current) setResults((prev) => ({ ...prev, ...batch }))
+    } catch (problem) {
+      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+    } finally {
+      if (request === generation.current) setFullProgress(null)
+    }
+  }
+
+  function tryMove(move: MoveInput) {
+    const solved = toUci(move) === record?.before.bestMove
+    rememberReviewRetry(game.id, ply, solved)
+    if (solved) {
+      setRetryMessage(t(lang, 'retrySolved'))
+      setRetrying(false)
+      setShowLine(true)
+    } else {
+      setRetryMessage(t(lang, 'retryWrong'))
+    }
+  }
+
+  function applySandboxFen() {
+    try {
+      const c = new Chess(sandboxFenInput.trim())
+      setSandboxBaseFen(c.fen())
+      setSandboxMoves([])
+      setSandboxResult(null)
+      setError('')
+    } catch {
+      setError(t(lang, 'invalidFen'))
+    }
+  }
+
+  async function showThreats() {
+    if (threatArrow) {
+      setThreatArrow(null)
+      return
+    }
+    const cur = mode === 'sandbox' ? sandboxPos : position
+    if (cur.isCheck()) return
+    const parts = cur.fen().split(' ')
+    parts[1] = parts[1] === 'w' ? 'b' : 'w'
+    parts[3] = '-'
+    const flippedFen = parts.join(' ')
+    try {
+      const worker = (engine.current ??= createEngine())
+      const res = await worker.search({ fen: flippedFen, depth: 8 })
+      const mv = res.bestMove ? fromUci(res.bestMove) : null
+      if (mv) setThreatArrow({ from: mv.from, to: mv.to, color: '#f85149' })
+    } catch {
+      // Ignore illegal null-move FEN or cancel.
+    }
+  }
+
+  const bestMoveInput = activeResult?.bestMove ? fromUci(activeResult.bestMove) : null
+  const arrows: BoardArrow[] = [
+    ...(bestMoveInput && (mode === 'sandbox' || (showLine && !retrying))
+      ? [{ from: bestMoveInput.from, to: bestMoveInput.to, color: '#3fb97c' }]
+      : []),
+    ...(threatArrow ? [threatArrow] : []),
+  ]
+
+  const currentCls: MoveClass | null =
+    mode === 'review' && loss !== null
+      ? classifyReviewedMove({
+          lossCp: loss,
+          isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
+          playedUci: played ? toUci(played) : undefined,
+          bestUci: record?.before.bestMove,
+        })
+      : null
+
+  const squareBadges: Partial<Record<Square, SquareBadge>> = useMemo(() => {
+    if (mode !== 'review' || !played || !currentCls) return {}
+    const meta = moveClassMeta[currentCls]
+    return {
+      [played.to]: {
+        symbol: meta.symbol,
+        color: meta.color,
+        title: lang === 'vi' ? meta.labelVi : meta.labelEn,
+      },
+    }
+  }, [currentCls, lang, mode, played])
+
+  const coachExplanation = useMemo(() => {
+    if (mode !== 'review' || !currentCls || !played) return ''
+    return explainReviewedMove({
+      fenBefore: position.fen(),
+      playedUci: toUci(played),
+      bestUci: record?.before.bestMove,
+      lossCp: loss,
+      cls: currentCls,
+      lang,
+    })
+  }, [currentCls, lang, loss, mode, played, position, record?.before.bestMove])
+
+  const classLabel = (cls: MoveClass) =>
+    lang === 'vi' ? moveClassMeta[cls].labelVi : moveClassMeta[cls].labelEn
+
+  const scoreLabel = activeResult ? formatScore(activeResult.score, activeTurn) : '0.0'
+  const whiteAdv = currentWhiteCp === null || currentWhiteCp >= 0
+  const pvLines: EngineLine[] = activeResult?.lines?.length
+    ? activeResult.lines
+    : activeResult?.pv?.length
+    ? [{ multipv: 1, score: activeResult.score, depth: activeResult.depth, pv: activeResult.pv }]
+    : []
+
+  return (
+    <div className="page-container">
+      <div className="page-header">
+        <div className="page-title-group">
+          <h1 className="page-title">{t(lang, 'reviewTitle')}</h1>
+          <div className="header-actions">
+            <div className="tab-bar" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                className="tab-btn"
+                aria-selected={mode === 'review'}
+                onClick={() => setMode('review')}
+              >
+                {t(lang, 'gameReviewMode')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="tab-btn"
+                aria-selected={mode === 'sandbox'}
+                onClick={() => setMode('sandbox')}
+              >
+                {t(lang, 'freeAnalysis')}
+              </button>
+            </div>
+            {mode === 'review' && reviewOpening && (
+              <span className="opening-pill">
+                <strong>{reviewOpening.eco}</strong> {reviewOpening.name}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="header-actions">
+          {mode === 'review' && game.moves.length > 0 && fullProgress === null && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyPly !== null}
+              onClick={() => void analyzeFullGame()}
+            >
+              <IconSparkles size={15} />
+              {t(lang, 'analyzeFullGame')}
+            </button>
+          )}
+          {fullProgress !== null && (
+            <button type="button" className="btn btn-danger btn-sm" onClick={cancelWork}>
+              <IconX size={15} />
+              {t(lang, 'stopAnalysis')} ({fullProgress.current}/{fullProgress.total})
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onBack}>
+            {t(lang, 'backToPlay')}
+          </button>
+        </div>
+      </div>
+
+      <div className="review-layout">
+        <div className="eval-bar" aria-label={`${t(lang, 'evalWhite')}: ${scoreLabel}`}>
+          <div className="eval-bar-white" style={{ height: `${barPct}%` }} />
+          <span className={`eval-bar-score ${whiteAdv ? 'eval-bar-score--bottom' : 'eval-bar-score--top'}`}>
+            {scoreLabel}
+          </span>
+        </div>
+
+        <div className="board-column">
+          <Board
+            position={mode === 'sandbox' ? sandboxPos : position}
+            orientation={orientation}
+            arrows={arrows}
+            squareBadges={squareBadges}
+            autoQueen={settings.autoQueen}
+            showCoordinates={settings.showCoordinates}
+            interactive={mode === 'sandbox' ? !sandboxPos.isGameOver() : retrying}
+            onMove={(move) => {
+              if (mode === 'sandbox') {
+                setSandboxMoves((prev) => [...prev, move])
+                setSandboxResult(null)
+              } else {
+                tryMove(move)
+              }
+            }}
+          />
+          {mode === 'review' && graphPoints.length > 1 && (
+            <div className="eval-graph-wrap">
+              <svg className="eval-graph-svg" viewBox="0 0 600 100" preserveAspectRatio="none">
+                <line x1="0" y1="50" x2="600" y2="50" stroke="var(--border-strong)" strokeWidth="1" strokeDasharray="3 3" />
+                <polyline
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="2"
+                  points={graphPoints
+                    .map((pt) => {
+                      const x = (pt.ply / Math.max(1, game.moves.length - 1)) * 600
+                      const clamped = Math.max(-1000, Math.min(1000, pt.cp))
+                      return `${x},${50 - (clamped / 1000) * 44}`
+                    })
+                    .join(' ')}
+                />
+                {graphPoints.map((pt) => {
+                  const x = (pt.ply / Math.max(1, game.moves.length - 1)) * 600
+                  const clamped = Math.max(-1000, Math.min(1000, pt.cp))
+                  const y = 50 - (clamped / 1000) * 44
+                  const l = lossForRecord(allRecords[pt.ply])
+                  const fill = l !== null ? moveClassMeta[classifyReviewedMove({ lossCp: l })].color : 'var(--accent)'
+                  return (
+                    <circle
+                      key={pt.ply}
+                      cx={x}
+                      cy={y}
+                      r={pt.ply === ply ? 5.5 : 3.2}
+                      fill={fill}
+                      stroke="var(--bg-canvas)"
+                      strokeWidth="1.2"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => navigate(pt.ply)}
+                    />
+                  )
+                })}
+              </svg>
+              <span className="subtle-text">{t(lang, 'evalGraphHint')}</span>
+            </div>
+          )}
+        </div>
+
+        <section className="panel" aria-label="Engine analysis">
+          <div className="toolbar-row">
+            {mode === 'review' ? (
+              <>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={ply === 0} onClick={() => navigate(ply - 1)}>
+                  <IconChevronLeft size={15} />
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={ply === game.moves.length} onClick={() => navigate(ply + 1)}>
+                  <IconChevronRight size={15} />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!sandboxMoves.length}
+                  onClick={() => {
+                    setSandboxMoves((prev) => prev.slice(0, -1))
+                    setSandboxResult(null)
+                  }}
+                >
+                  <IconUndo size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setSandboxMoves([])
+                    setSandboxResult(null)
+                  }}
+                >
+                  <IconRefresh size={14} />
+                </button>
+              </>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}>
+              <IconFlip size={14} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-pressed={Boolean(threatArrow)}
+              onClick={() => void showThreats()}
+            >
+              {threatArrow ? t(lang, 'hidingThreats') : t(lang, 'showThreats')}
+            </button>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: '2rem', paddingBlock: '0.2rem', fontSize: '0.75rem' }}
+              value={multiPv}
+              onChange={(e) => setMultiPv(Number(e.target.value))}
+              aria-label={t(lang, 'multiPvLabel')}
+            >
+              <option value={1}>PV 1</option>
+              <option value={2}>PV 2</option>
+              <option value={3}>PV 3</option>
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: '2rem', paddingBlock: '0.2rem', fontSize: '0.75rem' }}
+              value={depth}
+              onChange={(e) => setDepth(Number(e.target.value))}
+              aria-label={t(lang, 'depthLabel')}
+            >
+              {[8, 10, 12, 14].map((d) => (
+                <option key={d} value={d}>D{d}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ marginInlineStart: 'auto' }}
+              disabled={mode === 'review' ? busyPly !== null || fullProgress !== null : sandboxBusy}
+              onClick={() => void (mode === 'review' ? analyzeSingle() : analyzeSandbox())}
+            >
+              {(mode === 'review' ? busyPly !== null : sandboxBusy) ? t(lang, 'analyzing') : t(lang, 'analyzePosition')}
+            </button>
+          </div>
+
+          <div className="panel-body">
+            {error && <p className="status-alert" role="alert">{error}</p>}
+
+            {mode === 'sandbox' && (
+              <>
+                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: '0.75rem' }}
+                    value={sandboxFenInput}
+                    onChange={(e) => setSandboxFenInput(e.target.value)}
+                    placeholder="FEN…"
+                  />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={applySandboxFen}>
+                    {t(lang, 'loadFen')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!sandboxMoves.length}
+                    onClick={() => {
+                      const id = Math.random().toString(36).slice(2, 8)
+                      const label = sandboxPos.history().slice(0, 4).join(' ') || `Var ${branches.length + 1}`
+                      setBranches((prev) => [...prev, { id, name: label, moves: [...sandboxMoves] }])
+                    }}
+                  >
+                    {t(lang, 'saveBranch')}
+                  </button>
+                </div>
+                {branches.length > 0 && (
+                  <div className="field">
+                    <span>{t(lang, 'branchesLabel')}</span>
+                    <div className="chip-row">
+                      {branches.map((br) => (
+                        <button
+                          key={br.id}
+                          type="button"
+                          className="chip mono"
+                          onClick={() => {
+                            setSandboxMoves(br.moves)
+                            setSandboxResult(null)
+                          }}
+                        >
+                          {br.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {pvLines.length > 0 && (
+              <div className="multipv-list">
+                {pvLines.map((line) => (
+                  <div className="multipv-row" key={line.multipv}>
+                    <strong style={{ color: 'var(--accent)' }}>
+                      {formatScore(line.score, activeTurn)}
+                    </strong>
+                    <span>{(line.pv ?? []).slice(0, 6).join(' ')}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mode === 'review' && summary.total > 0 && (
+              <>
+                <div className="accuracy-pair">
+                  <div className="accuracy-box">
+                    <div>
+                      <div className="subtle-text">{t(lang, 'white')}</div>
+                      {summary.whiteElo !== null && (
+                        <div className="subtle-text mono">~{summary.whiteElo}</div>
+                      )}
+                    </div>
+                    <strong>{summary.whiteAcc !== null ? `${summary.whiteAcc}%` : '—'}</strong>
+                  </div>
+                  <div className="accuracy-box">
+                    <div>
+                      <div className="subtle-text">{t(lang, 'black')}</div>
+                      {summary.blackElo !== null && (
+                        <div className="subtle-text mono">~{summary.blackElo}</div>
+                      )}
+                    </div>
+                    <strong>{summary.blackAcc !== null ? `${summary.blackAcc}%` : '—'}</strong>
+                  </div>
+                </div>
+                <div className="phase-grid">
+                  <div className="phase-box">
+                    <span>{t(lang, 'phaseOpening')}</span>
+                    <strong>{summary.phases.opening !== null ? `${summary.phases.opening}%` : '—'}</strong>
+                  </div>
+                  <div className="phase-box">
+                    <span>{t(lang, 'phaseMiddle')}</span>
+                    <strong>{summary.phases.middlegame !== null ? `${summary.phases.middlegame}%` : '—'}</strong>
+                  </div>
+                  <div className="phase-box">
+                    <span>{t(lang, 'phaseEndgame')}</span>
+                    <strong>{summary.phases.endgame !== null ? `${summary.phases.endgame}%` : '—'}</strong>
+                  </div>
+                </div>
+                <div className="cls-pills">
+                  {(['book', 'best', 'good', 'inaccuracy', 'mistake', 'blunder'] as const).map((cls) =>
+                    (summary.counts[cls] ?? 0) > 0 ? (
+                      <span key={cls} className="cls-pill">
+                        <span className="cls-dot" style={{ background: moveClassMeta[cls].color }} />
+                        {classLabel(cls)}: <strong className="mono">{summary.counts[cls]}</strong>
+                      </span>
+                    ) : null,
+                  )}
+                </div>
+                {summary.keyMoments.length > 0 && (
+                  <div className="field">
+                    <span>{t(lang, 'keyMoments')}</span>
+                    <div className="chip-row">
+                      {summary.keyMoments.slice(0, 8).map((km) => (
+                        <button
+                          key={km.ply}
+                          type="button"
+                          className="chip mono"
+                          onClick={() => navigate(km.ply)}
+                        >
+                          {Math.floor(km.ply / 2) + 1}.{km.ply % 2 === 1 ? '..' : ''}{km.san} {moveClassMeta[km.cls].symbol}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {mode === 'review' && coachExplanation && (
+              <div className="coach-card">
+                <strong style={{ color: currentCls ? moveClassMeta[currentCls].color : 'var(--accent)' }}>
+                  {currentCls ? `${moveClassMeta[currentCls].symbol} ${classLabel(currentCls)}` : ''}
+                </strong>
+                {' — '}
+                {coachExplanation}
+              </div>
+            )}
+
+            {mode === 'review' && record && (
+              <>
+                <dl className="kv-list">
+                  <div className="kv-row">
+                    <dt>{t(lang, 'playedMove')}</dt>
+                    <dd className="mono">{notation[ply] ?? (played ? toUci(played) : '—')}</dd>
+                  </div>
+                  {loss !== null && currentCls && (
+                    <div className="kv-row">
+                      <dt>{t(lang, 'estimatedLoss')}</dt>
+                      <dd style={{ color: moveClassMeta[currentCls].color }}>
+                        {classLabel(currentCls)} ({loss} {t(lang, 'centipawns')})
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                {record.before.bestMove && (
+                  <div className="header-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setShowLine(false)
+                        setRetrying(true)
+                        setRetryMessage(t(lang, 'retryPrompt'))
+                      }}
+                    >
+                      {t(lang, 'tryPosition')}
+                    </button>
+                    {!showLine && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setRetrying(false)
+                          setRetryMessage('')
+                          setShowLine(true)
+                        }}
+                      >
+                        {t(lang, 'showEngineLine')}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {retryMessage && <p className="status-ok" role="status">{retryMessage}</p>}
+                {record.before.bestMove && (
+                  <Coach
+                    key={ply}
+                    language={lang}
+                    fen={position.fen()}
+                    bestMove={record.before.bestMove}
+                    playedMove={played && toUci(played)}
+                    beforeScore={beforeScore}
+                    afterScore={afterScore}
+                  />
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ alignSelf: 'start' }}
+              onClick={() => onPlayFromFen(mode === 'sandbox' ? sandboxPos.fen() : position.fen())}
+            >
+              <IconPlay size={14} />
+              {t(lang, 'playFromHere')}
+            </button>
+          </div>
+
+          {mode === 'review' && game.moves.length > 0 && (
+            <div className="move-scroll" style={{ borderTop: '1px solid var(--border)', maxHeight: '200px' }}>
+              <table className="moves-table" aria-label={t(lang, 'movesHeading')}>
+                <tbody>
+                  {Array.from({ length: Math.ceil(notation.length / 2) }, (_, row) => (
+                    <tr key={row}>
+                      <th scope="row">{row + 1}.</th>
+                      {[row * 2, row * 2 + 1].map((idx) => {
+                        const l = lossForRecord(allRecords[idx])
+                        const cls = l !== null ? classifyReviewedMove({ lossCp: l, isBook: Boolean(reviewOpening && idx < reviewOpening.moves.length) }) : null
+                        return (
+                          <td key={idx}>
+                            {notation[idx] && (
+                              <button
+                                type="button"
+                                className="move-btn"
+                                aria-current={ply === idx ? 'step' : undefined}
+                                onClick={() => navigate(idx)}
+                              >
+                                <span>{notation[idx]}</span>
+                                {cls && <span className="cls-dot" style={{ background: moveClassMeta[cls].color }} />}
+                              </button>
+                            )}
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,635 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { updateAdaptiveElo } from './bots'
+import { agreeDraw, buildPosition, createGame, gameOutcome, playMove, resign, settleTimeout, undoMoves } from './chess'
+import type { Color, GameRecord, MoveInput, PlayVariant } from './chess'
+import { createClock, pauseClock } from './clock'
+import { CommandPalette } from './CommandPalette'
+import type { CommandItem } from './CommandPalette'
+import { Dashboard } from './Dashboard'
+import { GameHistory } from './GameHistory'
+import { t } from './i18n'
+import {
+  IconBook,
+  IconBrandKnight,
+  IconDashboard,
+  IconHistory,
+  IconMenu,
+  IconMoon,
+  IconPlay,
+  IconPuzzle,
+  IconReview,
+  IconSearch,
+  IconSettings,
+  IconSparkles,
+  IconSun,
+  IconX,
+} from './Icons'
+import { Notebook } from './NotebookView'
+import { loadFullOpeningBook } from './openings'
+import { PlayView, timeControls } from './PlayView'
+import { PositionEditor } from './PositionEditor'
+import { Repertoire } from './Repertoire'
+import { Review } from './Review'
+import { Settings } from './SettingsView'
+import { applySettingsToDom, loadSettings, saveSettings } from './settings'
+import type { AppSettings } from './settings'
+import { playChessSound } from './sound'
+import { StatsView } from './StatsView'
+import { deleteGame, loadGames, saveGame } from './storage'
+import { StudyHub } from './StudyHub'
+import { Training } from './Training'
+import { useGameRuntime } from './useGameRuntime'
+
+type Screen =
+  | 'dashboard'
+  | 'play'
+  | 'review'
+  | 'editor'
+  | 'training'
+  | 'study'
+  | 'repertoire'
+  | 'notebook'
+  | 'history'
+  | 'stats'
+  | 'settings'
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [games, setGames] = useState<GameRecord[]>([])
+  const [game, setGame] = useState(createGame)
+  const activeGame = useRef(game)
+  const [screen, setScreen] = useState<Screen>('dashboard')
+  const [analysisFen, setAnalysisFen] = useState<string | undefined>(undefined)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [evePaused, setEvePaused] = useState(false)
+  const [eveDelayMs, setEveDelayMs] = useState(1000)
+  const [cmdOpen, setCmdOpen] = useState(false)
+  const [replayPly, setReplayPly] = useState<number | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [saveStates, setSaveStates] = useState<Record<string, 'saving' | 'saved' | 'error'>>({})
+  const pendingSaves = useRef(new Map<string, GameRecord>())
+  const adaptiveSettledIds = useRef(new Set<string>())
+
+  useEffect(() => {
+    void loadFullOpeningBook()
+  }, [])
+
+  useEffect(() => {
+    applySettingsToDom(settings)
+    saveSettings(settings)
+  }, [settings])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setCmdOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const livePosition = useMemo(() => buildPosition(game), [game])
+  const position = useMemo(
+    () => (replayPly === null ? livePosition : buildPosition(game, replayPly)),
+    [game, livePosition, replayPly],
+  )
+  const notation = useMemo(() => livePosition.history(), [livePosition])
+  const outcome = useMemo(() => gameOutcome(game, livePosition), [game, livePosition])
+  const isOver = outcome !== null
+  const clockRunning = game.clock?.startedAt != null && !isOver
+  const turn = livePosition.turn()
+  const saveState = saveStates[game.id]
+  const lang = settings.language
+
+  useEffect(() => {
+    let active = true
+    loadGames()
+      .then((saved) => {
+        if (!active) return
+        setGames(saved)
+        const unfinished = saved.find((candidate) => !gameOutcome(candidate))
+        if (unfinished) {
+          activeGame.current = unfinished
+          setGame(unfinished)
+        }
+      })
+      .catch(() => {
+        if (active) setLoadError(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const persist = useCallback((next: GameRecord) => {
+    pendingSaves.current.set(next.id, next)
+    setSaveStates((previous) => ({ ...previous, [next.id]: 'saving' }))
+    setGames((previous) => [next, ...previous.filter((entry) => entry.id !== next.id)])
+    function finish(state: 'saved' | 'error') {
+      if (pendingSaves.current.get(next.id) !== next) return
+      pendingSaves.current.delete(next.id)
+      setSaveStates((previous) => ({ ...previous, [next.id]: state }))
+    }
+    saveGame(next).then(
+      () => finish('saved'),
+      () => finish('error'),
+    )
+  }, [])
+
+  const playSoundForTransition = useCallback(
+    (next: GameRecord) => {
+      if (!settings.soundEnabled) return
+      const pos = buildPosition(next)
+      if (gameOutcome(next, pos)) {
+        playChessSound('gameOver', true)
+        return
+      }
+      if (pos.isCheck()) {
+        playChessSound('check', true)
+        return
+      }
+      const last = pos.history({ verbose: true }).at(-1)
+      if (!last) return
+      if (last.flags.includes('k') || last.flags.includes('q')) playChessSound('castle', true)
+      else if (last.flags.includes('c') || last.flags.includes('e')) playChessSound('capture', true)
+      else playChessSound('move', true)
+    },
+    [settings.soundEnabled],
+  )
+
+  const updateGame = useCallback(
+    (next: GameRecord, withSound = false) => {
+      activeGame.current = next
+      setGame(next)
+      setReplayPly(null)
+      persist(next)
+      if (withSound) playSoundForTransition(next)
+    },
+    [persist, playSoundForTransition],
+  )
+
+  const updateFromRuntime = useCallback(
+    (next: GameRecord, expected: GameRecord) => {
+      if (activeGame.current === expected) {
+        updateGame(next, next.moves.length > expected.moves.length)
+      }
+    },
+    [updateGame],
+  )
+
+  const runtime = useGameRuntime(
+    game,
+    livePosition,
+    !loading && !isOver && screen === 'play' && replayPly === null,
+    updateFromRuntime,
+    { evePaused, eveDelayMs },
+  )
+
+  useEffect(() => {
+    if (!outcome || game.playVariant !== 'adaptive') return
+    if (adaptiveSettledIds.current.has(game.id)) return
+    adaptiveSettledIds.current.add(game.id)
+    const userColor = game.playerColor ?? 'w'
+    const result = outcome.winner === null ? 'draw' : outcome.winner === userColor ? 'win' : 'loss'
+    updateAdaptiveElo(result)
+  }, [game.id, game.playVariant, game.playerColor, outcome])
+
+  const handleMove = useCallback(
+    (move: MoveInput) => {
+      if (loading || replayPly !== null || runtime.botTurn) return
+      const next = playMove(game, move)
+      if (next) updateGame(next, true)
+    },
+    [game, loading, replayPly, runtime.botTurn, updateGame],
+  )
+
+  function persistPausedGame() {
+    if (!clockRunning || !game.clock) return
+    const now = Date.now()
+    const settled = settleTimeout(game, now, livePosition)
+    const paused =
+      settled !== game
+        ? settled
+        : { ...game, clock: pauseClock(game.clock, turn, now), updatedAt: new Date(now).toISOString() }
+    updateGame(paused)
+  }
+
+  function openGame(next: GameRecord, targetScreen: Screen = 'play') {
+    if (next.id !== game.id) {
+      persistPausedGame()
+      activeGame.current = next
+      setGame(next)
+      setReplayPly(null)
+    } else {
+      setReplayPly(null)
+    }
+    if (targetScreen === 'review') setAnalysisFen(undefined)
+    setScreen(targetScreen)
+    setMenuOpen(false)
+  }
+
+  function openScreen(next: Screen) {
+    if (next !== screen) persistPausedGame()
+    if (next === 'review') setAnalysisFen(undefined)
+    setScreen(next)
+    setMenuOpen(false)
+  }
+
+  function createConfiguredGame(config: {
+    mode: 'local' | 'bot'
+    playVariant?: PlayVariant
+    botId?: string
+    eveBotWhiteId?: string
+    eveBotBlackId?: string
+    handicapLabel?: string
+    playerColor?: Color | 'random'
+    botElo?: number
+    depth?: number
+    timeControlIndex?: number
+    customMinutes?: number
+    customIncrement?: number
+    startingFen?: string
+    initialMoves?: MoveInput[]
+  }) {
+    const chosenColor: Color =
+      config.playerColor === 'random'
+        ? Math.random() < 0.5
+          ? 'w'
+          : 'b'
+        : config.playerColor ?? 'w'
+    const tc =
+      config.timeControlIndex === -2 && config.customMinutes
+        ? {
+            label: `${config.customMinutes}+${config.customIncrement ?? 0}`,
+            minutes: Math.max(1, Math.min(180, config.customMinutes)),
+            incrementSeconds: Math.max(0, Math.min(60, config.customIncrement ?? 0)),
+          }
+        : config.timeControlIndex !== undefined && config.timeControlIndex >= 0
+        ? timeControls[config.timeControlIndex]
+        : undefined
+    const next: GameRecord = {
+      ...createGame(),
+      mode: config.mode,
+      ...(config.initialMoves && { moves: config.initialMoves }),
+      ...(config.startingFen && { startingFen: config.startingFen }),
+      ...(config.playVariant && { playVariant: config.playVariant }),
+      ...(config.eveBotWhiteId && { eveBotWhiteId: config.eveBotWhiteId }),
+      ...(config.eveBotBlackId && { eveBotBlackId: config.eveBotBlackId }),
+      ...(config.handicapLabel && { handicapLabel: config.handicapLabel }),
+      ...(config.mode === 'bot' && {
+        ...(config.botId && { botId: config.botId }),
+        playerColor: chosenColor,
+        botElo: config.botElo ?? 1400,
+        engineDepth: config.depth ?? settings.defaultEngineDepth,
+      }),
+      ...(tc && {
+        clock: createClock({ minutes: tc.minutes, incrementSeconds: tc.incrementSeconds }),
+        timeControlLabel: tc.label,
+      }),
+    }
+    persistPausedGame()
+    activeGame.current = next
+    setGame(next)
+    setReplayPly(null)
+    setSetupOpen(false)
+    setScreen('play')
+    setMenuOpen(false)
+  }
+
+  function handlePlayFromFen(fen: string) {
+    createConfiguredGame({ mode: 'bot', startingFen: fen, botElo: 1400, depth: settings.defaultEngineDepth })
+  }
+
+  function handleAnalyzeFen(fen: string) {
+    setAnalysisFen(fen)
+    setScreen('review')
+    setMenuOpen(false)
+  }
+
+  function handleUndo() {
+    if (game.moves.length === 0) return
+    const removeCount = game.mode === 'bot' && !runtime.botTurn && game.moves.length >= 2 ? 2 : 1
+    updateGame(undoMoves(game, removeCount))
+  }
+
+  function handleRematch() {
+    createConfiguredGame({
+      mode: game.mode ?? 'bot',
+      playerColor: game.playerColor ?? 'w',
+      botElo: game.botElo ?? 1400,
+      depth: game.engineDepth ?? settings.defaultEngineDepth,
+    })
+  }
+
+  function handleDeleteGame(id: string) {
+    setGames((prev) => prev.filter((g) => g.id !== id))
+    void deleteGame(id).catch(() => {})
+    if (game.id === id) {
+      const fresh = createGame()
+      activeGame.current = fresh
+      setGame(fresh)
+      setReplayPly(null)
+    }
+  }
+
+  function reloadGameList(records: GameRecord[]) {
+    setGames(records)
+    const current = activeGame.current
+    const latest = records.find((entry) => entry.id === current.id && entry.updatedAt > current.updatedAt)
+    if (latest) {
+      activeGame.current = latest
+      setGame(latest)
+      setReplayPly(null)
+    }
+  }
+
+  function goToPly(ply: number) {
+    if (clockRunning) return
+    const next = Math.max(0, Math.min(ply, notation.length))
+    setReplayPly(next === notation.length ? null : next)
+  }
+
+  function toggleClock() {
+    if (!game.clock) return
+    if (clockRunning) {
+      persistPausedGame()
+      return
+    }
+    const now = Date.now()
+    updateGame({ ...game, clock: { ...game.clock, startedAt: now }, updatedAt: new Date(now).toISOString() })
+  }
+
+  const playNav: Array<{ id: Screen; label: string; icon: typeof IconDashboard }> = [
+    { id: 'dashboard', label: t(lang, 'navDashboard'), icon: IconDashboard },
+    { id: 'play', label: t(lang, 'navPlay'), icon: IconPlay },
+    { id: 'review', label: t(lang, 'navReview'), icon: IconReview },
+    { id: 'editor', label: t(lang, 'navEditor'), icon: IconSparkles },
+  ]
+
+  const learnNav: Array<{ id: Screen; label: string; icon: typeof IconDashboard }> = [
+    { id: 'training', label: t(lang, 'navTraining'), icon: IconPuzzle },
+    { id: 'study', label: t(lang, 'navStudy'), icon: IconPuzzle },
+    { id: 'repertoire', label: t(lang, 'navRepertoire'), icon: IconBook },
+    { id: 'notebook', label: t(lang, 'navNotebook'), icon: IconBook },
+    { id: 'history', label: t(lang, 'navHistory'), icon: IconHistory },
+    { id: 'stats', label: t(lang, 'navStats'), icon: IconReview },
+    { id: 'settings', label: t(lang, 'navSettings'), icon: IconSettings },
+  ]
+
+  const cmdItems: CommandItem[] = [
+    ...[...playNav, ...learnNav].map((item) => ({
+      id: `page-${item.id}`,
+      group: 'pages' as const,
+      label: item.label,
+      run: () => openScreen(item.id),
+    })),
+    {
+      id: 'act-bot',
+      group: 'actions',
+      label: t(lang, 'quickBot1400'),
+      run: () => createConfiguredGame({ mode: 'bot', botElo: 1400, depth: 8 }),
+    },
+    {
+      id: 'act-theme',
+      group: 'actions',
+      label: settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark'),
+      run: () => setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' })),
+    },
+    {
+      id: 'act-lang',
+      group: 'actions',
+      label: lang === 'vi' ? 'Switch to English' : 'Chuyển sang Tiếng Việt',
+      run: () => setSettings((s) => ({ ...s, language: s.language === 'vi' ? 'en' : 'vi' })),
+    },
+  ]
+
+  return (
+    <div className="shell" data-focus={focusMode && screen === 'play' ? 'true' : undefined}>
+      <div className="mobile-topbar">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label={menuOpen ? t(lang, 'closeMenu') : t(lang, 'openMenu')}
+          onClick={() => setMenuOpen((o) => !o)}
+        >
+          {menuOpen ? <IconX size={20} /> : <IconMenu size={20} />}
+        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700 }}>
+          <span className="brand-icon" style={{ width: '1.75rem', height: '1.75rem' }}>
+            <IconBrandKnight size={16} />
+          </span>
+          <span>Gambit Journal</span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label={t(lang, 'commandSearch')}
+          onClick={() => setCmdOpen(true)}
+        >
+          <IconSearch size={18} />
+        </button>
+      </div>
+
+      <div className="sidebar-backdrop" data-open={menuOpen} onClick={() => setMenuOpen(false)} />
+
+      <aside className="sidebar" data-open={menuOpen} aria-label="Primary navigation">
+        <button type="button" className="sidebar-brand" onClick={() => openScreen('dashboard')}>
+          <span className="brand-icon">
+            <IconBrandKnight size={18} />
+          </span>
+          <span className="brand-text">Gambit Journal</span>
+        </button>
+
+        <button
+          type="button"
+          className="pill-toggle"
+          style={{ justifyContent: 'flex-start', paddingInline: '0.65rem' }}
+          onClick={() => setCmdOpen(true)}
+        >
+          <IconSearch size={13} />
+          <span>{t(lang, 'commandSearch')}</span>
+        </button>
+
+        <nav className="sidebar-nav">
+          <span className="nav-group-label">{t(lang, 'navGroupPlay')}</span>
+          {playNav.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="nav-item"
+              aria-current={screen === id ? 'page' : undefined}
+              onClick={() => openScreen(id)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+
+          <span className="nav-group-label">{t(lang, 'navGroupLearn')}</span>
+          {learnNav.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="nav-item"
+              aria-current={screen === id ? 'page' : undefined}
+              onClick={() => openScreen(id)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-toggles">
+            <button
+              type="button"
+              className="pill-toggle"
+              onClick={() => setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))}
+            >
+              {settings.theme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />}
+              {settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}
+            </button>
+            <button
+              type="button"
+              className="pill-toggle"
+              onClick={() => setSettings((s) => ({ ...s, language: s.language === 'vi' ? 'en' : 'vi' }))}
+            >
+              {lang === 'vi' ? 'EN' : 'VI'}
+            </button>
+          </div>
+          <span className="subtle-text" style={{ textAlign: 'center', fontSize: '0.7rem' }}>
+            {t(lang, 'localFirstBadge')}
+          </span>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        {screen === 'dashboard' && (
+          <Dashboard
+            games={games}
+            language={lang}
+            onResumeGame={(entry) => openGame(entry, 'play')}
+            onReviewGame={(entry) => openGame(entry, 'review')}
+            onQuickStart={(cfg) => createConfiguredGame({ mode: cfg.mode, botElo: cfg.elo, depth: cfg.depth })}
+            onOpenTraining={() => openScreen('training')}
+            onOpenHistory={() => openScreen('history')}
+            onOpenStudy={() => openScreen('study')}
+          />
+        )}
+
+        {screen === 'play' && (
+          <PlayView
+            game={game}
+            livePosition={livePosition}
+            position={position}
+            notation={notation}
+            outcome={outcome}
+            loading={loading}
+            loadError={loadError}
+            saveState={saveState}
+            replayPly={replayPly}
+            clockRunning={clockRunning}
+            botTurn={runtime.botTurn}
+            botError={runtime.botError}
+            hintBusy={runtime.hintBusy}
+            coachEval={runtime.coachEval}
+            evePaused={evePaused}
+            eveDelayMs={eveDelayMs}
+            onToggleEvePaused={() => setEvePaused((p) => !p)}
+            onChangeEveDelay={setEveDelayMs}
+            now={runtime.now}
+            settings={settings}
+            setupOpen={setupOpen}
+            focusMode={focusMode}
+            onToggleFocus={() => setFocusMode((f) => !f)}
+            onChangeBoardSize={(boardSize) => setSettings((s) => ({ ...s, boardSize }))}
+            onToggleSetup={(open) => setSetupOpen((prev) => open ?? !prev)}
+            onCreateGame={(cfg) => createConfiguredGame(cfg)}
+            onMove={handleMove}
+            onToggleClock={toggleClock}
+            onGoToPly={goToPly}
+            onResign={() => updateGame(resign(game), true)}
+            onAgreeDraw={() => updateGame(agreeDraw(game), true)}
+            onUndo={handleUndo}
+            onRematch={handleRematch}
+            onRetryBot={runtime.retryBot}
+            onRetrySave={() => persist(game)}
+            onRequestHint={runtime.requestHint}
+            onOpenReview={() => openScreen('review')}
+            onToggleSound={() => setSettings((s) => ({ ...s, soundEnabled: !s.soundEnabled }))}
+          />
+        )}
+
+        {screen === 'review' && (
+          <Review
+            key={`${game.id}-${analysisFen ?? ''}`}
+            game={game}
+            settings={settings}
+            initialFen={analysisFen}
+            onPlayFromFen={handlePlayFromFen}
+            onBack={() => openScreen('play')}
+          />
+        )}
+
+        {screen === 'editor' && (
+          <PositionEditor
+            settings={settings}
+            onPlayFromFen={handlePlayFromFen}
+            onAnalyzeFen={handleAnalyzeFen}
+          />
+        )}
+
+        {screen === 'training' && <Training settings={settings} />}
+
+        {screen === 'study' && <StudyHub settings={settings} />}
+
+        {screen === 'repertoire' && <Repertoire settings={settings} games={games} />}
+
+        {screen === 'notebook' && (
+          <Notebook
+            settings={settings}
+            onPlayFromFen={handlePlayFromFen}
+            onAnalyzeFen={handleAnalyzeFen}
+          />
+        )}
+
+        {screen === 'history' && (
+          <GameHistory
+            games={games}
+            language={lang}
+            onOpenGame={(entry) => openGame(entry, 'play')}
+            onReviewGame={(entry) => openGame(entry, 'review')}
+            onDeleteGame={handleDeleteGame}
+            onImportGame={(entry) => {
+              persist(entry)
+              openGame(entry, 'review')
+            }}
+            onUpdateGameMeta={(entry) => persist(entry)}
+          />
+        )}
+
+        {screen === 'stats' && <StatsView games={games} language={lang} />}
+
+        {screen === 'settings' && (
+          <Settings settings={settings} onChange={setSettings} onUpdateGames={reloadGameList} />
+        )}
+      </main>
+
+      <CommandPalette
+        open={cmdOpen}
+        language={lang}
+        items={cmdItems}
+        onClose={() => setCmdOpen(false)}
+      />
+    </div>
+  )
+}

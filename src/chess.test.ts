@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  agreeDraw,
+  buildPosition,
+  createGame,
+  exportGamePgn,
+  gameOutcome,
+  getMaterialState,
+  importGamePgn,
+  playMove,
+  resign,
+  undoMoves,
+  type GameRecord,
+  type MoveInput,
+} from './chess'
+
+function playSequence(...moves: Array<[MoveInput['from'], MoveInput['to']]>): GameRecord {
+  return moves.reduce((record, [from, to]) => {
+    const next = playMove(record, { from, to })
+
+    if (!next) throw new Error(`Illegal test move ${from}${to}`)
+
+    return next
+  }, createGame())
+}
+
+describe('local chess games', () => {
+  it('enforces whose turn it is and leaves the original record untouched', () => {
+    const record = createGame()
+
+    expect(playMove(record, { from: 'e7', to: 'e5' })).toBeNull()
+    expect(playMove(record, { from: 'e2', to: 'e5' })).toBeNull()
+    expect(playMove(record, { from: 'e2', to: 'e4', promotion: 'q' })).toBeNull()
+    expect(playMove(record, { from: 'e2', to: 'e4' })?.moves).toEqual([
+      { from: 'e2', to: 'e4' },
+    ])
+    expect(record.moves).toEqual([])
+  })
+
+  it('reconstructs the board at a requested ply with SAN history', () => {
+    const record = playSequence(['e2', 'e4'], ['e7', 'e5'], ['g1', 'f3'])
+
+    expect(buildPosition(record, 0).turn()).toBe('w')
+    expect(buildPosition(record, 2).history()).toEqual(['e4', 'e5'])
+    expect(buildPosition(record).history()).toEqual(['e4', 'e5', 'Nf3'])
+  })
+
+  it('moves both the king and rook when castling', () => {
+    const record = playSequence(
+      ['e2', 'e4'],
+      ['e7', 'e5'],
+      ['g1', 'f3'],
+      ['b8', 'c6'],
+      ['f1', 'c4'],
+      ['g8', 'f6'],
+      ['e1', 'g1'],
+    )
+    const position = buildPosition(record)
+
+    expect(position.get('g1')).toEqual({ type: 'k', color: 'w' })
+    expect(position.get('f1')).toEqual({ type: 'r', color: 'w' })
+    expect(position.history().at(-1)).toBe('O-O')
+  })
+
+  it('preserves the last move needed for en passant after reload', () => {
+    const record = playSequence(['e2', 'e4'], ['a7', 'a6'], ['e4', 'e5'], ['d7', 'd5'])
+    const resumed: GameRecord = JSON.parse(JSON.stringify(record))
+    const captured = playMove(resumed, { from: 'e5', to: 'd6' })
+
+    if (!captured) throw new Error('Expected en passant to succeed')
+
+    const position = buildPosition(captured)
+
+    expect(position.get('d5')).toBeUndefined()
+    expect(position.get('d6')).toEqual({ type: 'p', color: 'w' })
+    expect(position.history().at(-1)).toBe('exd6')
+  })
+
+  it('requires a promotion choice and supports underpromotion', () => {
+    const record = playSequence(
+      ['a2', 'a4'],
+      ['h7', 'h5'],
+      ['a4', 'a5'],
+      ['h5', 'h4'],
+      ['a5', 'a6'],
+      ['h4', 'h3'],
+      ['a6', 'b7'],
+      ['h3', 'g2'],
+    )
+
+    expect(playMove(record, { from: 'b7', to: 'a8' })).toBeNull()
+
+    const promoted = playMove(record, { from: 'b7', to: 'a8', promotion: 'n' })
+
+    if (!promoted) throw new Error('Expected knight promotion to succeed')
+
+    expect(buildPosition(promoted).get('a8')).toEqual({ type: 'n', color: 'w' })
+  })
+
+  it('reports checkmate and prevents further actions', () => {
+    const record = playSequence(['f2', 'f3'], ['e7', 'e5'], ['g2', 'g4'], ['d8', 'h4'])
+
+    expect(gameOutcome(record)).toEqual({ winner: 'b', reason: 'checkmate' })
+    expect(playMove(record, { from: 'a2', to: 'a3' })).toBeNull()
+    expect(resign(record)).toBe(record)
+  })
+
+  it('detects threefold repetition from moves restored after reload', () => {
+    const record = playSequence(
+      ['g1', 'f3'],
+      ['g8', 'f6'],
+      ['f3', 'g1'],
+      ['f6', 'g8'],
+      ['g1', 'f3'],
+      ['g8', 'f6'],
+      ['f3', 'g1'],
+      ['f6', 'g8'],
+    )
+    const resumed: GameRecord = JSON.parse(JSON.stringify(record))
+
+    expect(gameOutcome(resumed)).toEqual({ winner: null, reason: 'threefold repetition' })
+    expect(playMove(resumed, { from: 'e2', to: 'e4' })).toBeNull()
+  })
+
+  it('records resignation for the side to move without adding a move', () => {
+    const record = playSequence(['e2', 'e4'])
+    const ended = resign(record)
+
+    expect(gameOutcome(record)).toBeNull()
+    expect(ended.moves).toBe(record.moves)
+    expect(gameOutcome(ended)).toEqual({ winner: 'w', reason: 'resignation' })
+    expect(playMove(ended, { from: 'e7', to: 'e5' })).toBeNull()
+    expect(resign(ended)).toBe(ended)
+  })
+
+  it('undoes moves and clears resignation state', () => {
+    const record = playSequence(['e2', 'e4'], ['e7', 'e5'], ['g1', 'f3'])
+    const resigned = resign(record)
+    const undone = undoMoves(resigned, 2)
+
+    expect(undone.moves).toHaveLength(1)
+    expect(gameOutcome(undone)).toBeNull()
+  })
+
+  it('calculates captured pieces and material advantage', () => {
+    const record = playSequence(['e2', 'e4'], ['d7', 'd5'], ['e4', 'd5'])
+    const material = getMaterialState(buildPosition(record))
+
+    expect(material.capturedByWhite).toEqual(['p'])
+    expect(material.capturedByBlack).toEqual([])
+    expect(material.whiteAdvantage).toBe(1)
+  })
+
+  it('exports valid PGN text with headers', () => {
+    const record = playSequence(['e2', 'e4'], ['e7', 'e5'])
+    const pgn = exportGamePgn(record)
+
+    expect(pgn).toContain('[Event "Gambit Journal"]')
+    expect(pgn).toContain('1. e4 e5')
+  })
+
+  it('supports draw agreement and importing PGN games', () => {
+    const record = playSequence(['e2', 'e4'], ['e7', 'e5'])
+    const drawn = agreeDraw(record)
+    expect(gameOutcome(drawn)).toEqual({ winner: null, reason: 'draw agreement' })
+
+    const imported = importGamePgn('[Event "Test"]\n\n1. d4 d5 2. c4 e6 *')
+    expect(imported.moves).toHaveLength(4)
+    expect(buildPosition(imported).history()).toEqual(['d4', 'd5', 'c4', 'e6'])
+  })
+
+  it('supports games starting from a custom FEN', () => {
+    const base = createGame()
+    const custom: GameRecord = { ...base, startingFen: '4k3/8/8/8/8/8/4P3/4K3 w - - 0 1' }
+    const next = playMove(custom, { from: 'e2', to: 'e4' })
+    expect(next).not.toBeNull()
+    expect(buildPosition(next!).get('e4')).toEqual({ type: 'p', color: 'w' })
+  })
+})
