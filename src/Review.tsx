@@ -11,8 +11,20 @@ import { t } from './i18n'
 import { IconChevronLeft, IconChevronRight, IconFlip, IconPlay, IconRefresh, IconSparkles, IconUndo, IconX } from './Icons'
 import { upsertMistake } from './mistakes'
 import { detectOpening } from './openings'
-import { classifyReviewedMove, computePhaseAccuracy, estimateGameElo, explainReviewedMove, moveClassMeta } from './reviewInsights'
-import type { MoveClass } from './reviewInsights'
+import {
+  MIN_PERFORMANCE_SAMPLE,
+  REVIEW_METHOD_VERSION,
+  classifyGamePhase,
+  classifyReviewedMove,
+  computeMoveLossCp,
+  computePhaseAccuracy,
+  estimatePerformanceRating,
+  explainReviewedMove,
+  exportAnnotatedReviewPgn,
+  formatUciPvToSan,
+  moveClassMeta,
+} from './reviewInsights'
+import type { GamePhase, MoveClass } from './reviewInsights'
 import { loadReview, rememberReview, rememberReviewRetry } from './reviewStats'
 import type { SavedReview } from './reviewStats'
 import type { AppSettings } from './settings'
@@ -44,10 +56,7 @@ function accuracyFromAcpl(acpl: number): number {
 }
 
 function lossForRecord(record: SavedReview | undefined): number | null {
-  const before = record?.before.score
-  const after = record?.after?.score
-  if (before?.kind !== 'cp' || after?.kind !== 'cp') return null
-  return Math.max(0, before.value + after.value)
+  return computeMoveLossCp(record?.before.score, record?.after?.score)
 }
 
 export function Review({
@@ -76,6 +85,7 @@ export function Review({
   const [retryMessage, setRetryMessage] = useState('')
   const [retrying, setRetrying] = useState(false)
   const [showLine, setShowLine] = useState(true)
+  const [phaseFilter, setPhaseFilter] = useState<GamePhase | null>(null)
 
   // Free analysis sandbox state
   const startSandboxFen = initialFen ?? buildPosition(game, game.moves.length).fen()
@@ -84,6 +94,8 @@ export function Review({
   const [sandboxFenInput, setSandboxFenInput] = useState(startSandboxFen)
   const [sandboxResult, setSandboxResult] = useState<EngineResult | null>(null)
   const [sandboxBusy, setSandboxBusy] = useState(false)
+  const [liveAnalysis, setLiveAnalysis] = useState(false)
+  const [pgnCopied, setPgnCopied] = useState(false)
   const [threatArrow, setThreatArrow] = useState<BoardArrow | null>(null)
   const [branches, setBranches] = useState<Array<{ id: string; name: string; moves: MoveInput[] }>>([])
 
@@ -134,44 +146,67 @@ export function Review({
     let wCount = 0
     let bLoss = 0
     let bCount = 0
-    const allLosses: Array<{ ply: number; lossCp: number }> = []
+    let wNonBookLoss = 0
+    let wNonBookCount = 0
+    let bNonBookLoss = 0
+    let bNonBookCount = 0
+    const allLosses: Array<{ ply: number; lossCp: number; fenBefore?: string }> = []
+    const phasePlies: Record<GamePhase, number[]> = { opening: [], middlegame: [], endgame: [] }
     const keyMoments: Array<{ ply: number; san: string; cls: MoveClass }> = []
     const counts: Partial<Record<MoveClass, number>> = {}
     for (let i = 0; i < game.moves.length; i += 1) {
       const l = lossForRecord(allRecords[i])
       if (l === null) continue
+      const posBefore = buildPosition(game, i)
+      const fenBefore = posBefore.fen()
+      const isBook = Boolean(reviewOpening && i < reviewOpening.moves.length)
+      const isForced = posBefore.moves().length <= 1
       const cls = classifyReviewedMove({
         lossCp: l,
-        isBook: Boolean(reviewOpening && i < reviewOpening.moves.length),
+        isBook,
         playedUci: game.moves[i] ? toUci(game.moves[i]) : undefined,
         bestUci: allRecords[i]?.before.bestMove,
       })
       counts[cls] = (counts[cls] ?? 0) + 1
-      allLosses.push({ ply: i, lossCp: l })
+      allLosses.push({ ply: i, lossCp: l, fenBefore })
+      phasePlies[classifyGamePhase(i, fenBefore)].push(i)
       if (cls === 'inaccuracy' || cls === 'mistake' || cls === 'blunder') {
         keyMoments.push({ ply: i, san: notation[i] ?? toUci(game.moves[i]), cls })
       }
       if (i % 2 === 0) {
         wLoss += l
         wCount += 1
+        if (!isBook && !isForced) {
+          wNonBookLoss += l
+          wNonBookCount += 1
+        }
       } else {
         bLoss += l
         bCount += 1
+        if (!isBook && !isForced) {
+          bNonBookLoss += l
+          bNonBookCount += 1
+        }
       }
     }
     const whiteAcc = wCount > 0 ? accuracyFromAcpl(wLoss / wCount) : null
     const blackAcc = bCount > 0 ? accuracyFromAcpl(bLoss / bCount) : null
+    const whiteNonBookAcc = wNonBookCount > 0 ? accuracyFromAcpl(wNonBookLoss / wNonBookCount) : null
+    const blackNonBookAcc = bNonBookCount > 0 ? accuracyFromAcpl(bNonBookLoss / bNonBookCount) : null
     return {
       whiteAcc,
       blackAcc,
-      whiteElo: whiteAcc !== null ? estimateGameElo(whiteAcc) : null,
-      blackElo: blackAcc !== null ? estimateGameElo(blackAcc) : null,
+      whiteElo: whiteNonBookAcc !== null ? estimatePerformanceRating({ accuracyPct: whiteNonBookAcc, nonBookCount: wNonBookCount }) : null,
+      blackElo: blackNonBookAcc !== null ? estimatePerformanceRating({ accuracyPct: blackNonBookAcc, nonBookCount: bNonBookCount }) : null,
+      wNonBookCount,
+      bNonBookCount,
       phases: computePhaseAccuracy(allLosses, game.moves.length),
+      phasePlies,
       keyMoments,
       counts,
       total: wCount + bCount,
     }
-  }, [allRecords, game.moves, notation, reviewOpening])
+  }, [allRecords, game, notation, reviewOpening])
 
   const graphPoints = useMemo(() => {
     const pts: Array<{ ply: number; cp: number }> = []
@@ -191,6 +226,31 @@ export function Review({
     },
     [],
   )
+
+  useEffect(() => {
+    if (mode !== 'sandbox' || !liveAnalysis) return
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const request = ++generation.current
+        setSandboxBusy(true)
+        try {
+          const worker = (engine.current ??= createEngine())
+          const res = await worker.search({
+            fen: sandboxBaseFen,
+            moves: sandboxMoves.map(toUci),
+            depth,
+            multiPv,
+          })
+          if (request === generation.current) setSandboxResult(res)
+        } catch {
+          // Ignore cancel on rapid moves.
+        } finally {
+          if (request === generation.current) setSandboxBusy(false)
+        }
+      })()
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [depth, liveAnalysis, mode, multiPv, sandboxBaseFen, sandboxMoves])
 
   function cancelWork() {
     generation.current += 1
@@ -224,7 +284,9 @@ export function Review({
       if (request === generation.current) {
         if (!rememberReview(game.id, ply, signature, { before, after })) setError(t(lang, 'saveError'))
         const cpLoss = lossForRecord({ before, after })
-        if (cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+        const moveColor: Color = ply % 2 === 0 ? 'w' : 'b'
+        const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
+        if (isUserSide && cpLoss !== null && cpLoss >= 100 && before.bestMove) {
           upsertMistake({
             fen: position.fen(),
             bestMove: before.bestMove,
@@ -286,7 +348,9 @@ export function Review({
         const pos = buildPosition(game, i)
         rememberReview(game.id, i, `${pos.fen()} ${uciMoves[i]}`, { before, after })
         const cpLoss = lossForRecord({ before, after })
-        if (cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+        const moveColor: Color = i % 2 === 0 ? 'w' : 'b'
+        const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
+        if (isUserSide && cpLoss !== null && cpLoss >= 100 && before.bestMove) {
           upsertMistake({
             fen: pos.fen(),
             bestMove: before.bestMove,
@@ -396,7 +460,7 @@ export function Review({
   const classLabel = (cls: MoveClass) =>
     lang === 'vi' ? moveClassMeta[cls].labelVi : moveClassMeta[cls].labelEn
 
-  const scoreLabel = activeResult ? formatScore(activeResult.score, activeTurn) : '0.0'
+  const scoreLabel = activeResult ? formatScore(activeResult.score, activeTurn) : '—'
   const whiteAdv = currentWhiteCp === null || currentWhiteCp >= 0
   const pvLines: EngineLine[] = activeResult?.lines?.length
     ? activeResult.lines
@@ -533,10 +597,24 @@ export function Review({
           <div className="toolbar-row">
             {mode === 'review' ? (
               <>
-                <button type="button" className="btn btn-secondary btn-sm" disabled={ply === 0} onClick={() => navigate(ply - 1)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={ply === 0}
+                  aria-label={t(lang, 'prevMove')}
+                  title={t(lang, 'prevMove')}
+                  onClick={() => navigate(ply - 1)}
+                >
                   <IconChevronLeft size={15} />
                 </button>
-                <button type="button" className="btn btn-secondary btn-sm" disabled={ply === game.moves.length} onClick={() => navigate(ply + 1)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={ply === game.moves.length}
+                  aria-label={t(lang, 'nextMove')}
+                  title={t(lang, 'nextMove')}
+                  onClick={() => navigate(ply + 1)}
+                >
                   <IconChevronRight size={15} />
                 </button>
               </>
@@ -546,6 +624,8 @@ export function Review({
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={!sandboxMoves.length}
+                  aria-label={t(lang, 'undoMove')}
+                  title={t(lang, 'undoMove')}
                   onClick={() => {
                     setSandboxMoves((prev) => prev.slice(0, -1))
                     setSandboxResult(null)
@@ -556,6 +636,8 @@ export function Review({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
+                  aria-label={t(lang, 'resetPosition')}
+                  title={t(lang, 'resetPosition')}
                   onClick={() => {
                     setSandboxMoves([])
                     setSandboxResult(null)
@@ -565,7 +647,13 @@ export function Review({
                 </button>
               </>
             )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-label={t(lang, 'flipBoard')}
+              title={t(lang, 'flipBoard')}
+              onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+            >
               <IconFlip size={14} />
             </button>
             <button
@@ -576,6 +664,16 @@ export function Review({
             >
               {threatArrow ? t(lang, 'hidingThreats') : t(lang, 'showThreats')}
             </button>
+            {mode === 'sandbox' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                aria-pressed={liveAnalysis}
+                onClick={() => setLiveAnalysis((on) => !on)}
+              >
+                {lang === 'vi' ? 'Trực tiếp' : 'Live'}
+              </button>
+            )}
             <select
               className="select"
               style={{ width: 'auto', minHeight: '2rem', paddingBlock: '0.2rem', fontSize: '0.75rem' }}
@@ -663,52 +761,164 @@ export function Review({
 
             {pvLines.length > 0 && (
               <div className="multipv-list">
-                {pvLines.map((line) => (
-                  <div className="multipv-row" key={line.multipv}>
-                    <strong style={{ color: 'var(--accent)' }}>
-                      {formatScore(line.score, activeTurn)}
-                    </strong>
-                    <span>{(line.pv ?? []).slice(0, 6).join(' ')}</span>
+                {pvLines.map((line) => {
+                  const baseFen = mode === 'sandbox' ? sandboxPos.fen() : position.fen()
+                  const sanLine = formatUciPvToSan(baseFen, line.pv ?? [], 8)
+                  const firstUci = line.pv?.[0]
+                  const firstMove = mode === 'sandbox' && firstUci ? fromUci(firstUci) : null
+                  return (
+                    <button
+                      type="button"
+                      className="multipv-row"
+                      key={line.multipv}
+                      title={(line.pv ?? []).join(' ')}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        cursor: firstMove ? 'pointer' : 'default',
+                        border: 'none',
+                        background: 'transparent',
+                      }}
+                      disabled={!firstMove}
+                      onClick={() => {
+                        if (firstMove) {
+                          setSandboxMoves((prev) => [...prev, firstMove])
+                          setSandboxResult(null)
+                        }
+                      }}
+                    >
+                      <strong style={{ color: 'var(--accent)' }}>
+                        {formatScore(line.score, activeTurn)}
+                      </strong>
+                      <span>{sanLine}</span>
+                    </button>
+                  )
+                })}
+                {activeResult && (
+                  <div className="subtle-text mono" style={{ fontSize: '0.68rem', paddingTop: '0.2rem' }}>
+                    Stockfish.js 19.0.2 · D{activeResult.depth ?? depth} · PV{pvLines.length}
                   </div>
-                ))}
+                )}
               </div>
             )}
 
             {mode === 'review' && summary.total > 0 && (
               <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <div className="subtle-text" style={{ fontSize: '0.75rem' }}>
+                    {lang === 'vi'
+                      ? `Đã phân tích ${summary.total}/${game.moves.length} nước đi`
+                      : `Analyzed ${summary.total}/${game.moves.length} moves`}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      const pgn = exportAnnotatedReviewPgn(
+                        game,
+                        allRecords,
+                        reviewOpening ? `${reviewOpening.eco} ${reviewOpening.name}` : undefined,
+                      )
+                      void navigator.clipboard?.writeText(pgn).then(() => {
+                        setPgnCopied(true)
+                        window.setTimeout(() => setPgnCopied(false), 1800)
+                      })
+                    }}
+                  >
+                    {pgnCopied
+                      ? t(lang, 'copied')
+                      : lang === 'vi'
+                        ? 'Xuất PGN phân tích'
+                        : 'Export annotated PGN'}
+                  </button>
+                </div>
                 <div className="accuracy-pair">
-                  <div className="accuracy-box">
+                  <div
+                    className="accuracy-box"
+                    title={
+                      summary.whiteElo !== null
+                        ? `${REVIEW_METHOD_VERSION} · ${summary.wNonBookCount} non-book moves · depth ${depth}`
+                        : lang === 'vi'
+                          ? `Cần tối thiểu ${MIN_PERFORMANCE_SAMPLE} nước ngoài lý thuyết để ước lượng rating (hiện có ${summary.wNonBookCount})`
+                          : `Requires at least ${MIN_PERFORMANCE_SAMPLE} non-book moves for rating estimate (${summary.wNonBookCount} analyzed)`
+                    }
+                  >
                     <div>
                       <div className="subtle-text">{t(lang, 'white')}</div>
-                      {summary.whiteElo !== null && (
+                      {summary.whiteElo !== null ? (
                         <div className="subtle-text mono">~{summary.whiteElo}</div>
+                      ) : (
+                        <div className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                          {lang === 'vi' ? 'Chưa đủ mẫu' : 'Low sample'}
+                        </div>
                       )}
                     </div>
                     <strong>{summary.whiteAcc !== null ? `${summary.whiteAcc}%` : '—'}</strong>
                   </div>
-                  <div className="accuracy-box">
+                  <div
+                    className="accuracy-box"
+                    title={
+                      summary.blackElo !== null
+                        ? `${REVIEW_METHOD_VERSION} · ${summary.bNonBookCount} non-book moves · depth ${depth}`
+                        : lang === 'vi'
+                          ? `Cần tối thiểu ${MIN_PERFORMANCE_SAMPLE} nước ngoài lý thuyết để ước lượng rating (hiện có ${summary.bNonBookCount})`
+                          : `Requires at least ${MIN_PERFORMANCE_SAMPLE} non-book moves for rating estimate (${summary.bNonBookCount} analyzed)`
+                    }
+                  >
                     <div>
                       <div className="subtle-text">{t(lang, 'black')}</div>
-                      {summary.blackElo !== null && (
+                      {summary.blackElo !== null ? (
                         <div className="subtle-text mono">~{summary.blackElo}</div>
+                      ) : (
+                        <div className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                          {lang === 'vi' ? 'Chưa đủ mẫu' : 'Low sample'}
+                        </div>
                       )}
                     </div>
                     <strong>{summary.blackAcc !== null ? `${summary.blackAcc}%` : '—'}</strong>
                   </div>
                 </div>
                 <div className="phase-grid">
-                  <div className="phase-box">
-                    <span>{t(lang, 'phaseOpening')}</span>
-                    <strong>{summary.phases.opening !== null ? `${summary.phases.opening}%` : '—'}</strong>
-                  </div>
-                  <div className="phase-box">
-                    <span>{t(lang, 'phaseMiddle')}</span>
-                    <strong>{summary.phases.middlegame !== null ? `${summary.phases.middlegame}%` : '—'}</strong>
-                  </div>
-                  <div className="phase-box">
-                    <span>{t(lang, 'phaseEndgame')}</span>
-                    <strong>{summary.phases.endgame !== null ? `${summary.phases.endgame}%` : '—'}</strong>
-                  </div>
+                  {([
+                    ['opening', t(lang, 'phaseOpening')],
+                    ['middlegame', t(lang, 'phaseMiddle')],
+                    ['endgame', t(lang, 'phaseEndgame')],
+                  ] as Array<[GamePhase, string]>).map(([phase, label]) => {
+                    const score = summary.phases[phase]
+                    const count = summary.phases.counts[phase]
+                    const activePhase = phaseFilter === phase
+                    return (
+                      <button
+                        key={phase}
+                        type="button"
+                        className="phase-box"
+                        disabled={count === 0}
+                        aria-pressed={activePhase}
+                        style={{
+                          cursor: count > 0 ? 'pointer' : 'default',
+                          borderColor: activePhase ? 'var(--accent)' : undefined,
+                          background: activePhase ? 'var(--accent-soft)' : undefined,
+                        }}
+                        title={
+                          lang === 'vi'
+                            ? `${label}: ${count} nước đã phân tích (tàn cuộc: lực lượng ≤ 24 hoặc không Hậu ≤ 26)`
+                            : `${label}: ${count} analyzed moves (endgame: material ≤ 24 or no queens ≤ 26)`
+                        }
+                        onClick={() => {
+                          if (activePhase) {
+                            setPhaseFilter(null)
+                          } else {
+                            setPhaseFilter(phase)
+                            const firstPly = summary.phasePlies[phase][0]
+                            if (firstPly !== undefined) navigate(firstPly)
+                          }
+                        }}
+                      >
+                        <span>{label}</span>
+                        <strong>{score !== null ? `${score}%` : '—'}</strong>
+                      </button>
+                    )
+                  })}
                 </div>
                 <div className="cls-pills">
                   {(['book', 'best', 'good', 'inaccuracy', 'mistake', 'blunder'] as const).map((cls) =>
@@ -824,10 +1034,20 @@ export function Review({
             <div className="move-scroll" style={{ borderTop: '1px solid var(--border)', maxHeight: '200px' }}>
               <table className="moves-table" aria-label={t(lang, 'movesHeading')}>
                 <tbody>
-                  {Array.from({ length: Math.ceil(notation.length / 2) }, (_, row) => (
+                  {Array.from({ length: Math.ceil(notation.length / 2) }, (_, row) => {
+                    const p1 = row * 2
+                    const p2 = row * 2 + 1
+                    if (
+                      phaseFilter &&
+                      !summary.phasePlies[phaseFilter].includes(p1) &&
+                      !summary.phasePlies[phaseFilter].includes(p2)
+                    ) {
+                      return null
+                    }
+                    return (
                     <tr key={row}>
                       <th scope="row">{row + 1}.</th>
-                      {[row * 2, row * 2 + 1].map((idx) => {
+                      {[p1, p2].map((idx) => {
                         const l = lossForRecord(allRecords[idx])
                         const cls = l !== null ? classifyReviewedMove({ lossCp: l, isBook: Boolean(reviewOpening && idx < reviewOpening.moves.length) }) : null
                         return (
@@ -847,7 +1067,8 @@ export function Review({
                         )
                       })}
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

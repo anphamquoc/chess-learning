@@ -333,7 +333,13 @@ export function PositionEditor({
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => applyFen(fenDraft)}>
                     {t(lang, 'loadFen')}
                   </button>
-                  <button type="button" className="btn btn-ghost btn-icon" onClick={() => void copyFen()} aria-label="Copy FEN">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    onClick={() => void copyFen()}
+                    aria-label={t(lang, 'copyPgn')}
+                    title="Copy FEN"
+                  >
                     {copied ? <IconCheck size={15} /> : <IconCopy size={15} />}
                   </button>
                 </div>

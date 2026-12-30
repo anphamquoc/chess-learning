@@ -23,6 +23,7 @@ export type EngineResult = {
   pv?: string[]
   lines?: EngineLine[]
   engine: string
+  analyzedAt?: number
 }
 
 export const engineVersion = 'Stockfish.js 19.0.2 lite single-thread'
@@ -46,6 +47,7 @@ type Analysis = Pick<EngineResult, 'score' | 'depth' | 'pv'>
 type Task = {
   phase: 'uci' | 'ready' | 'search'
   position: string
+  cacheKey?: string
   depth: number
   multiPv: number
   skillLevel: number
@@ -86,6 +88,19 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
   let disposed = false
   let activeMultiPv = 1
   let activeSkillLevel = 20
+  const MAX_CACHE = 256
+  const analysisCache = new Map<string, EngineResult>()
+
+  function storeCache(key: string, result: EngineResult) {
+    const existing = analysisCache.get(key)
+    if (existing && (existing.depth ?? 0) > (result.depth ?? 0)) return
+    if (analysisCache.has(key)) analysisCache.delete(key)
+    analysisCache.set(key, result)
+    if (analysisCache.size > MAX_CACHE) {
+      const oldest = analysisCache.keys().next().value
+      if (oldest !== undefined) analysisCache.delete(oldest)
+    }
+  }
 
   function removeTask() {
     const task = pending
@@ -171,12 +186,15 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
         task.multiPv > 1
           ? Array.from(task.multiLines.values()).sort((a, b) => a.multipv - b.multipv)
           : undefined
-      removeTask()?.resolve({
+      const result: EngineResult = {
         ...task.analysis,
         bestMove: uciMove.test(move) ? move : null,
         ...(lines && lines.length > 0 && { lines }),
         engine: engineVersion,
-      })
+        analyzedAt: Date.now(),
+      }
+      if (task.cacheKey) storeCache(task.cacheKey, result)
+      removeTask()?.resolve(result)
     }
   }
 
@@ -215,6 +233,14 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
     }
     const clampedMultiPv = Math.max(1, Math.min(5, Math.floor(multiPv)))
     const clampedSkill = Math.max(0, Math.min(20, Math.floor(skillLevel)))
+    const cacheKey = clampedSkill === 20 ? `${engineVersion}|${fen}|${moves.join(',')}|${clampedMultiPv}` : undefined
+
+    if (cacheKey) {
+      const cached = analysisCache.get(cacheKey)
+      if (cached && (cached.depth ?? 0) >= depth) {
+        return Promise.resolve(cached)
+      }
+    }
 
     cancel()
     const position = `position fen ${fen}${moves.length ? ` moves ${moves.join(' ')}` : ''}`
@@ -223,6 +249,7 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
       const task: Task = {
         phase: 'uci',
         position,
+        cacheKey,
         depth,
         multiPv: clampedMultiPv,
         skillLevel: clampedSkill,

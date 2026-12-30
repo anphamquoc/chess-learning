@@ -111,11 +111,11 @@ export const puzzles: readonly Puzzle[] = [
     id: 'skewer-bishop-white',
     title: 'Long diagonal strike',
     theme: 'Skewer',
-    fen: '6k1/8/8/8/3q4/8/1B6/6K1 w - - 0 1',
-    prompt: 'White to move. Win the queen on the long diagonal.',
+    fen: '8/6q1/8/4k3/8/B7/8/7K w - - 0 1',
+    prompt: 'White to move. Skewer the king and queen along the long diagonal.',
     goal: 'move',
-    solution: { from: 'b2', to: 'd4' },
-    explanation: 'The bishop captures the undefended queen along the a1-h8 diagonal.',
+    solution: { from: 'a3', to: 'b2' },
+    explanation: 'Bb2+ checks the king on e5 and skewers the queen on g7.',
     rating: 1100,
   },
   {
@@ -357,21 +357,22 @@ export const multiMovePuzzles: readonly MultiMovePuzzle[] = [
   },
 ]
 
-export type RushMode = 'rush3' | 'rush5' | 'survival'
+export type RushMode = 'rush3' | 'rush5' | 'survival' | 'streak'
 const RUSH_BEST_KEY = 'gambit-rush-best:v1'
 
 export function loadRushHighScores(storage: Storage = localStorage): Record<RushMode, number> {
   try {
     const raw = storage.getItem(RUSH_BEST_KEY)
-    if (!raw) return { rush3: 0, rush5: 0, survival: 0 }
+    if (!raw) return { rush3: 0, rush5: 0, survival: 0, streak: 0 }
     const parsed = JSON.parse(raw) as Partial<Record<RushMode, number>>
     return {
       rush3: typeof parsed.rush3 === 'number' ? parsed.rush3 : 0,
       rush5: typeof parsed.rush5 === 'number' ? parsed.rush5 : 0,
       survival: typeof parsed.survival === 'number' ? parsed.survival : 0,
+      streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
     }
   } catch {
-    return { rush3: 0, rush5: 0, survival: 0 }
+    return { rush3: 0, rush5: 0, survival: 0, streak: 0 }
   }
 }
 

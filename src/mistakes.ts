@@ -1,3 +1,5 @@
+import { Chess } from 'chess.js'
+import { fromUci } from './chess'
 import type { MoveInput } from './chess'
 
 export type MistakeSource = 'review' | 'puzzle' | 'manual'
@@ -31,7 +33,53 @@ function safeId(input: string): string {
   return hash.toString(36)
 }
 
+const RETIRED_MISTAKES = new Set<string>([
+  '4k3/8/8/8/5n2/8/8/R3K3 b - - 0 1|f4d3',
+  '4k2r/8/8/5N2/8/8/8/4K3 w - - 0 1|f5g7',
+])
+
+export function sanitizeMistakes(storage: Storage = localStorage): number {
+  let removed = 0
+  const keysToRemove: string[] = []
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i)
+      if (!key?.startsWith(KEY_PREFIX)) continue
+      const raw = storage.getItem(key)
+      if (!raw) continue
+      try {
+        const parsed = JSON.parse(raw) as MistakeItem
+        if (!parsed || typeof parsed.id !== 'string' || typeof parsed.fen !== 'string' || typeof parsed.bestMove !== 'string') {
+          keysToRemove.push(key)
+          continue
+        }
+        if (RETIRED_MISTAKES.has(`${parsed.fen}|${parsed.bestMove}`)) {
+          keysToRemove.push(key)
+          continue
+        }
+        const mv = fromUci(parsed.bestMove)
+        if (!mv) {
+          keysToRemove.push(key)
+          continue
+        }
+        const chess = new Chess(parsed.fen)
+        if (!chess.move(mv)) keysToRemove.push(key)
+      } catch {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      storage.removeItem(key)
+      removed += 1
+    }
+  } catch {
+    return removed
+  }
+  return removed
+}
+
 export function loadMistakes(storage: Storage = localStorage): MistakeItem[] {
+  sanitizeMistakes(storage)
   const items: MistakeItem[] = []
   try {
     for (let i = 0; i < storage.length; i += 1) {

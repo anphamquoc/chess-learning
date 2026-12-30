@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { EngineScore } from './engine'
 import { t } from './i18n'
+import { classifyReviewedMove, computeMoveLossCp, explainReviewedMove } from './reviewInsights'
 import type { Language } from './settings'
 
 type CoachProps = {
@@ -49,11 +50,44 @@ export function Coach({ language, ...position }: CoachProps) {
     }
   }
 
+  function runOfflineFallback() {
+    const loss = computeMoveLossCp(position.beforeScore, position.afterScore)
+    const cls = classifyReviewedMove({
+      lossCp: loss ?? 0,
+      playedUci: position.playedMove,
+      bestUci: position.bestMove,
+    })
+    setError('')
+    setAnswer(
+      explainReviewedMove({
+        fenBefore: position.fen,
+        playedUci: position.playedMove,
+        bestUci: position.bestMove,
+        lossCp: loss,
+        cls,
+        lang: language,
+      }),
+    )
+  }
+
   return (
     <details className="coach-disclosure">
       <summary>{t(language, 'coachTitle')}</summary>
       <form className="panel-body" style={{ paddingInline: 0 }} onSubmit={(event) => void ask(event)}>
         <p className="subtle-text">{t(language, 'coachNote')}</p>
+        <p className="subtle-text" style={{ fontSize: '0.72rem' }}>
+          {language === 'vi'
+            ? 'Quyền riêng tư: chỉ gửi FEN, nước đã đi/tốt nhất, điểm engine và câu hỏi.'
+            : 'Privacy: only the FEN, played/best move, engine eval, and question are sent.'}
+        </p>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          style={{ alignSelf: 'start' }}
+          onClick={runOfflineFallback}
+        >
+          {language === 'vi' ? 'Giải thích nhanh (Offline)' : 'Quick offline explanation'}
+        </button>
         <label className="field">
           {t(language, 'coachToken')}
           <input

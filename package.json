@@ -11,6 +11,9 @@
     "test": "vitest run src",
     "test:api": "node --test test/sync.node-test.js tests/coach.node-test.js",
     "test:e2e": "playwright test",
+    "puzzles:validate": "node scripts/puzzles-etl.mjs validate",
+    "puzzles:build": "node scripts/puzzles-etl.mjs build",
+    "puzzles:verify": "node scripts/puzzles-etl.mjs verify",
     "prebuild": "node scripts/copy-engine.mjs",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"

@@ -5,7 +5,7 @@ import { createGame, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput } from './chess'
 import { t } from './i18n'
 import { IconCheck, IconCopy, IconFlip, IconPlay, IconPlus, IconSearch, IconTrash, IconUndo } from './Icons'
-import { computeOpeningStats, detectOpening, getOpeningBook, getOpeningContinuations } from './openings'
+import { computeOpeningStats, detectOpening, getOpeningBook, getOpeningContinuations, loadFullOpeningBook } from './openings'
 import type { OpeningEntry } from './openings'
 import type { AppSettings } from './settings'
 
@@ -86,6 +86,19 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
   const [saveError, setSaveError] = useState('')
   const [copied, setCopied] = useState(false)
   const [search, setSearch] = useState('')
+  const [ecoVol, setEcoVol] = useState<'all' | 'A' | 'B' | 'C' | 'D' | 'E'>('all')
+  const [visibleLimit, setVisibleLimit] = useState(60)
+  const [bookVersion, setBookVersion] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    void loadFullOpeningBook().then(() => {
+      if (active) setBookVersion((v) => v + 1)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
 
   // Trainer state
   const [drillLine, setDrillLine] = useState<Line | null>(null)
@@ -95,17 +108,63 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
 
   const position = useMemo(() => positionFromLine(moves), [moves])
   const notation = position.history()
-  const detected = useMemo(() => detectOpening(notation), [notation])
-  const continuations = useMemo(() => getOpeningContinuations(notation), [notation])
+  const allBook = useMemo(() => {
+    void bookVersion
+    return getOpeningBook()
+  }, [bookVersion])
+  const detected = useMemo(() => {
+    void bookVersion
+    return detectOpening(notation)
+  }, [bookVersion, notation])
+  const continuations = useMemo(() => {
+    void bookVersion
+    return getOpeningContinuations(notation)
+  }, [bookVersion, notation])
   const openingStats = useMemo(() => computeOpeningStats(games), [games])
-  const filteredBook = useMemo(() => {
+
+  const volumeCounts = useMemo(() => {
+    const counts: Record<'all' | 'A' | 'B' | 'C' | 'D' | 'E', number> = {
+      all: allBook.length,
+      A: 0,
+      B: 0,
+      C: 0,
+      D: 0,
+      E: 0,
+    }
+    for (const entry of allBook) {
+      const vol = entry.eco[0] as 'A' | 'B' | 'C' | 'D' | 'E'
+      if (vol in counts) counts[vol] += 1
+    }
+    return counts
+  }, [allBook])
+
+  const matchingBook = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const book = getOpeningBook()
-    if (!q) return book.slice(0, 60)
-    return book
-      .filter((entry) => entry.name.toLowerCase().includes(q) || entry.eco.toLowerCase().includes(q))
-      .slice(0, 60)
-  }, [search])
+    return allBook.filter((entry) => {
+      if (ecoVol !== 'all' && !entry.eco.startsWith(ecoVol)) return false
+      if (!q) return true
+      return entry.name.toLowerCase().includes(q) || entry.eco.toLowerCase().includes(q)
+    })
+  }, [allBook, ecoVol, search])
+
+  const filteredBook = useMemo(() => matchingBook.slice(0, visibleLimit), [matchingBook, visibleLimit])
+
+  const popularFamilies = [
+    'Sicilian',
+    'Italian',
+    'Ruy Lopez',
+    'French',
+    'Caro-Kann',
+    "Queen's Gambit",
+    "King's Indian",
+    'English',
+    'London',
+    'Scandinavian',
+    'Scotch',
+    'Slav',
+    'Nimzo-Indian',
+    'Vienna',
+  ] as const
 
   useEffect(() => {
     function refresh(event: StorageEvent) {
@@ -357,10 +416,28 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
                   <>
                     {continuations.length > 0 && (
                       <div className="field">
-                        <span>{t(lang, 'continuations')}</span>
+                        <span
+                          title={
+                            lang === 'vi'
+                              ? 'Số biến thể khai cuộc có tên trong cơ sở dữ liệu ECO (không phải tần suất ván đấu).'
+                              : 'Number of named ECO opening lines in this database (not observed game frequency).'
+                          }
+                        >
+                          {t(lang, 'continuations')} ({lang === 'vi' ? 'số biến ECO' : 'ECO lines'})
+                        </span>
                         <div className="chip-row">
                           {continuations.map((c) => (
-                            <button key={c.san} type="button" className="chip mono" onClick={() => playSan(c.san)}>
+                            <button
+                              key={c.san}
+                              type="button"
+                              className="chip mono"
+                              title={
+                                lang === 'vi'
+                                  ? `${c.entries.length} biến ECO bắt đầu bằng ${c.san}`
+                                  : `${c.entries.length} ECO lines after ${c.san}`
+                              }
+                              onClick={() => playSan(c.san)}
+                            >
                               {c.san} ({c.entries.length})
                             </button>
                           ))}
@@ -421,6 +498,12 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
 
             {tab === 'explore' ? (
               <section className="panel">
+                <div className="panel-head">
+                  <h2>{lang === 'vi' ? 'Kho khai cuộc ECO' : 'ECO Opening Library'}</h2>
+                  <span className="subtle-text mono">
+                    {filteredBook.length} / {matchingBook.length}
+                  </span>
+                </div>
                 <div className="panel-body">
                   <div className="search-box">
                     <IconSearch size={15} />
@@ -429,10 +512,61 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
                       className="input"
                       placeholder={t(lang, 'searchOpening')}
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(e) => {
+                        setSearch(e.target.value)
+                        setVisibleLimit(60)
+                      }}
                     />
                   </div>
-                  <ul className="list-stack" style={{ maxHeight: '260px', overflowY: 'auto' }}>
+                  <div className="training-toolbar">
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minHeight: '2rem', paddingBlock: '0.2rem', fontSize: '0.78rem' }}
+                      aria-label={lang === 'vi' ? 'Nhóm ECO' : 'ECO Volume'}
+                      value={ecoVol}
+                      onChange={(e) => {
+                        setEcoVol(e.target.value as 'all' | 'A' | 'B' | 'C' | 'D' | 'E')
+                        setVisibleLimit(60)
+                      }}
+                    >
+                      <option value="all">{lang === 'vi' ? 'Nhóm: Tất cả' : 'Volume: All'} ({volumeCounts.all})</option>
+                      <option value="A">{lang === 'vi' ? 'A · Cánh' : 'A · Flank'} ({volumeCounts.A})</option>
+                      <option value="B">{lang === 'vi' ? 'B · Bán mở' : 'B · Semi-Open'} ({volumeCounts.B})</option>
+                      <option value="C">{lang === 'vi' ? 'C · Mở' : 'C · Open'} ({volumeCounts.C})</option>
+                      <option value="D">{lang === 'vi' ? 'D · Đóng' : 'D · Closed'} ({volumeCounts.D})</option>
+                      <option value="E">{lang === 'vi' ? 'E · Ấn Độ' : 'E · Indian'} ({volumeCounts.E})</option>
+                    </select>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minHeight: '2rem', paddingBlock: '0.2rem', fontSize: '0.78rem' }}
+                      aria-label={lang === 'vi' ? 'Họ khai cuộc phổ biến' : 'Popular families'}
+                      value={popularFamilies.find((f) => f.toLowerCase() === search.toLowerCase()) ?? ''}
+                      onChange={(e) => {
+                        setSearch(e.target.value)
+                        setVisibleLimit(60)
+                      }}
+                    >
+                      <option value="">{lang === 'vi' ? 'Họ khai cuộc: Tất cả' : 'Family: All'}</option>
+                      {popularFamilies.map((fam) => (
+                        <option key={fam} value={fam}>{fam}</option>
+                      ))}
+                    </select>
+                    {(ecoVol !== 'all' || search.trim() !== '') && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ minHeight: 'auto', padding: '0.15rem 0.45rem' }}
+                        onClick={() => {
+                          setEcoVol('all')
+                          setSearch('')
+                          setVisibleLimit(60)
+                        }}
+                      >
+                        {lang === 'vi' ? 'Xóa lọc' : 'Clear'}
+                      </button>
+                    )}
+                  </div>
+                  <ul className="list-stack" style={{ maxHeight: '300px', overflowY: 'auto' }}>
                     {filteredBook.map((entry) => (
                       <li key={entry.eco + entry.name}>
                         <button type="button" className="list-item-btn" onClick={() => loadBookEntry(entry)}>
@@ -444,6 +578,17 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
                       </li>
                     ))}
                   </ul>
+                  {filteredBook.length < matchingBook.length && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setVisibleLimit((n) => n + 60)}
+                    >
+                      {lang === 'vi'
+                        ? `Xem thêm (+${Math.min(60, matchingBook.length - filteredBook.length)})`
+                        : `Load more (+${Math.min(60, matchingBook.length - filteredBook.length)})`}
+                    </button>
+                  )}
                   {openingStats.length > 0 && (
                     <div className="field">
                       <span>{t(lang, 'openingStats')}</span>

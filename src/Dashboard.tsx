@@ -1,14 +1,16 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { buildPosition, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
+import { loadCompletedEndgames, endgameExercises } from './endgames'
 import { t, translateReason } from './i18n'
 import { IconPlay, IconPuzzle, IconReview, IconSparkles } from './Icons'
+import { buildAdaptiveDailyPlan } from './insights'
+import { chessLessons, loadCompletedLessons } from './lessons'
 import { loadMistakes } from './mistakes'
+import { loadCompletedPractice, practiceScenarios } from './practice'
 import { reviewSummary } from './reviewStats'
 import type { Language } from './settings'
 import { dailyGoal, getTrainingPlan, getTrainingStreak, loadAttempts, loadPuzzleRating } from './trainingData'
-
-const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 interface DashboardProps {
   games: GameRecord[]
@@ -40,20 +42,28 @@ export function Dashboard({
   onOpenHistory,
   onOpenStudy,
 }: DashboardProps) {
+  const formatDate = useMemo(
+    () => new Intl.DateTimeFormat(language === 'vi' ? 'vi-VN' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }),
+    [language],
+  )
+
   const stats = useMemo(() => {
     let wins = 0
     let draws = 0
     let losses = 0
+    let activeCount = 0
     let unfinished: GameRecord | null = null
     for (const entry of games) {
       const result = classifyGameForUser(entry)
-      if (result === 'active' && !unfinished) unfinished = entry
-      else if (result === 'win') wins += 1
+      if (result === 'active') {
+        activeCount += 1
+        if (!unfinished) unfinished = entry
+      } else if (result === 'win') wins += 1
       else if (result === 'draw') draws += 1
       else if (result === 'loss') losses += 1
     }
     const completed = wins + draws + losses
-    return { total: games.length, completed, wins, draws, losses, unfinished }
+    return { total: games.length, completed, activeCount, wins, draws, losses, unfinished }
   }, [games])
 
   const { plan, streak, puzzleRating } = useMemo(() => {
@@ -72,6 +82,20 @@ export function Dashboard({
   const dueMistakes = useMemo(
     () => loadMistakes().filter((m) => !m.mastered && m.dueAt <= Date.now()).length,
     [],
+  )
+  const [planBudget, setPlanBudget] = useState<15 | 30 | 60>(30)
+  const dailyPlanBlocks = useMemo(
+    () =>
+      buildAdaptiveDailyPlan(planBudget, {
+        dueMistakes,
+        solvedToday: plan.solvedToday,
+        dailyGoal,
+        weakestTheme: plan.weaknesses[0]?.theme,
+        remainingLessons: Math.max(0, chessLessons.length - loadCompletedLessons().size),
+        remainingEndgames: Math.max(0, endgameExercises.length - loadCompletedEndgames().size),
+        remainingPractice: Math.max(0, practiceScenarios.length - loadCompletedPractice().size),
+      }),
+    [dueMistakes, plan.solvedToday, plan.weaknesses, planBudget],
   )
 
   const reviewed = useMemo(() => reviewSummary(), [])
@@ -128,7 +152,9 @@ export function Dashboard({
           <span className="stat-label">{t(language, 'statTotalGames')}</span>
           <span className="stat-value">{stats.total}</span>
           <span className="subtle-text">
-            {stats.wins}W · {stats.draws}D · {stats.losses}L
+            {language === 'vi'
+              ? `${stats.completed} hoàn thành · ${stats.activeCount} đang chơi`
+              : `${stats.completed} completed · ${stats.activeCount} active`}
           </span>
         </div>
 
@@ -142,16 +168,11 @@ export function Dashboard({
             <div className="wdl-draw" style={{ width: `${drawPct}%` }} />
             <div className="wdl-loss" style={{ width: `${lossPct}%` }} />
           </div>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-label">{t(language, 'statDailyPuzzles')}</span>
-          <span className="stat-value">
-            {plan.solvedToday}/{dailyGoal}
+          <span className="subtle-text mono">
+            {language === 'vi'
+              ? `${stats.wins}T · ${stats.draws}H · ${stats.losses}B`
+              : `${stats.wins}W · ${stats.draws}D · ${stats.losses}L`}
           </span>
-          <div className="progress-track" aria-hidden="true">
-            <div className="progress-fill" style={{ width: `${puzzlePct}%` }} />
-          </div>
         </div>
 
         <div className="stat-card">
@@ -176,6 +197,64 @@ export function Dashboard({
               : t(language, 'reviewInsightEmpty')}
           </span>
         </button>
+      </section>
+
+      <section className="panel" aria-labelledby="today-training-heading">
+        <div className="panel-head">
+          <h2 id="today-training-heading">{t(language, 'todayPlanTitle')}</h2>
+          <div className="tab-bar" role="group" aria-label={language === 'vi' ? 'Thời lượng luyện tập' : 'Session budget'}>
+            {([15, 30, 60] as const).map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                className="tab-btn"
+                aria-selected={planBudget === mins}
+                onClick={() => setPlanBudget(mins)}
+              >
+                {mins}{language === 'vi' ? 'p' : 'm'}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="panel-body">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
+              <span>{t(language, 'statDailyPuzzles')}</span>
+              <strong className="mono">{plan.solvedToday}/{dailyGoal}</strong>
+            </div>
+            <div className="progress-track" aria-hidden="true">
+              <div className="progress-fill" style={{ width: `${puzzlePct}%` }} />
+            </div>
+            <ul className="list-stack">
+              {dailyPlanBlocks.map((block) => (
+                <li key={block.id} className="kv-row" style={{ gap: '0.75rem', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <strong style={{ fontSize: '0.85rem' }}>
+                      {language === 'vi' ? block.titleVi : block.titleEn}
+                    </strong>
+                    <span className="subtle-text" style={{ fontSize: '0.75rem' }}>
+                      {language === 'vi' ? block.reasonVi : block.reasonEn}
+                    </span>
+                  </div>
+                  <div className="header-actions">
+                    <span className="subtle-text mono">{block.minutes}{language === 'vi' ? 'p' : 'm'}</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        if (block.target === 'training') onOpenTraining()
+                        else if (block.target === 'study') onOpenStudy()
+                        else onQuickStart({ mode: 'bot', elo: 1400, depth: 8 })
+                      }}
+                    >
+                      {language === 'vi' ? 'Bắt đầu' : 'Start'}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
       </section>
 
       <section className="panel" aria-labelledby="quick-play-heading">

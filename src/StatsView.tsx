@@ -2,7 +2,12 @@ import { useMemo } from 'react'
 import { computeBotStats } from './bots'
 import { buildPosition, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
+import { endgameExercises, loadCompletedEndgames } from './endgames'
 import { t } from './i18n'
+import { computeSkillProfile } from './insights'
+import { chessLessons, loadCompletedLessons } from './lessons'
+import { loadCompletedMiddlegame, middlegameScenarios } from './middlegame'
+import { loadCompletedPractice, practiceScenarios } from './practice'
 import type { Language } from './settings'
 import { loadAttempts } from './trainingData'
 
@@ -12,7 +17,7 @@ function dayKey(ts: number | string): string {
 }
 
 export function StatsView({ games, language }: { games: GameRecord[]; language: Language }) {
-  const heatmap = useMemo(() => {
+  const { heatmap, totalActivities } = useMemo(() => {
     const counts = new Map<string, number>()
     for (const g of games) {
       const k = dayKey(g.updatedAt)
@@ -27,6 +32,7 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
       // Ignore storage errors.
     }
     const weeks: Array<Array<{ key: string; count: number; level: number }>> = []
+    let sum = 0
     const today = new Date()
     today.setHours(0, 0, 0, 0)
     const start = new Date(today)
@@ -38,13 +44,34 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
         cur.setDate(start.getDate() + w * 7 + d)
         const key = dayKey(cur.getTime())
         const count = counts.get(key) ?? 0
+        sum += count
         const level = count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4
         col.push({ key, count, level })
       }
       weeks.push(col)
     }
-    return weeks
+    return { heatmap: weeks, totalActivities: sum }
   }, [games])
+
+  const dayLabels = useMemo(() => {
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const start = new Date(today)
+    start.setDate(start.getDate() - 83)
+    const locale = language === 'vi' ? 'vi-VN' : 'en-US'
+    const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' })
+    return Array.from({ length: 7 }, (_, d) => {
+      if (d % 2 === 1) return ''
+      const cur = new Date(start)
+      cur.setDate(start.getDate() + d)
+      return fmt.format(cur)
+    })
+  }, [language])
+
+  const wdlText = (bucket: { win: number; draw: number; loss: number }) =>
+    language === 'vi'
+      ? `${bucket.win}T / ${bucket.draw}H / ${bucket.loss}B`
+      : `${bucket.win}W / ${bucket.draw}D / ${bucket.loss}L`
 
   const colorSplit = useMemo(() => {
     const stats = { w: { win: 0, draw: 0, loss: 0 }, b: { win: 0, draw: 0, loss: 0 } }
@@ -61,6 +88,40 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
 
   const botStats = useMemo(() => computeBotStats(games), [games])
 
+  const skillProfile = useMemo(() => {
+    let gamesCompleted = 0
+    let gamesWon = 0
+    for (const g of games) {
+      const outcome = gameOutcome(g, buildPosition(g))
+      if (!outcome) continue
+      gamesCompleted += 1
+      if (outcome.winner === (g.mode === 'bot' ? g.playerColor ?? 'w' : 'w')) gamesWon += 1
+    }
+    let puzzleAttempts = 0
+    let puzzleSolved = 0
+    try {
+      const attempts = loadAttempts()
+      puzzleAttempts = attempts.length
+      puzzleSolved = attempts.filter((a) => a.solved).length
+    } catch {
+      // Ignore storage errors.
+    }
+    return computeSkillProfile({
+      gamesCompleted,
+      gamesWon,
+      puzzleAttempts,
+      puzzleSolved,
+      lessonsDone: loadCompletedLessons().size,
+      lessonsTotal: chessLessons.length,
+      endgamesVerified: loadCompletedEndgames().size,
+      endgamesTotal: endgameExercises.length,
+      middlegameDone: loadCompletedMiddlegame().size,
+      middlegameTotal: middlegameScenarios.length,
+      practiceDone: loadCompletedPractice().size,
+      practiceTotal: practiceScenarios.length,
+    })
+  }, [games])
+
   const barGames = games.slice(0, 14).reverse()
   const maxPlies = Math.max(10, ...barGames.map((g) => g.moves.length))
 
@@ -73,7 +134,7 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
       <div className="field">
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <span>{label}</span>
-          <span className="mono">{bucket.win}W / {bucket.draw}D / {bucket.loss}L</span>
+          <span className="mono">{wdlText(bucket)}</span>
         </div>
         <div className="wdl-bar">
           <div className="wdl-win" style={{ width: `${wPct}%` }} />
@@ -96,21 +157,44 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
       <section className="panel">
         <div className="panel-head">
           <h2>{t(language, 'heatmapTitle')}</h2>
+          <span className="subtle-text mono">
+            {totalActivities} {language === 'vi' ? 'hoạt động (12 tuần)' : 'activities (12 wks)'}
+          </span>
         </div>
         <div className="panel-body">
-          <div className="heatmap-grid" aria-label={t(language, 'heatmapTitle')}>
-            {heatmap.map((col, wIdx) => (
-              <div className="heatmap-col" key={wIdx}>
-                {col.map((cell) => (
-                  <div
-                    key={cell.key}
-                    className="heatmap-cell"
-                    data-level={cell.level}
-                    title={`${cell.key}: ${cell.count}`}
-                  />
+          <div className="heatmap-wrap">
+            <div className="heatmap-body">
+              <div className="heatmap-days" aria-hidden="true">
+                {dayLabels.map((lbl, idx) => (
+                  <span key={idx}>{lbl}</span>
                 ))}
               </div>
-            ))}
+              <div className="heatmap-grid" aria-label={t(language, 'heatmapTitle')}>
+                {heatmap.map((col, wIdx) => (
+                  <div className="heatmap-col" key={wIdx}>
+                    {col.map((cell) => (
+                      <div
+                        key={cell.key}
+                        className="heatmap-cell"
+                        data-level={cell.level}
+                        title={`${cell.key}: ${cell.count} ${language === 'vi' ? 'hoạt động' : 'activities'}`}
+                        aria-label={`${cell.key}: ${cell.count} ${language === 'vi' ? 'hoạt động' : 'activities'}`}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="heatmap-legend">
+              <span>{language === 'vi' ? '12 tuần gần nhất' : 'Last 12 weeks'}</span>
+              <span className="heatmap-legend-cells" aria-hidden="true">
+                <span>{language === 'vi' ? 'Ít' : 'Less'}</span>
+                {[0, 1, 2, 3, 4].map((lv) => (
+                  <span key={lv} className="heatmap-cell" data-level={lv} />
+                ))}
+                <span>{language === 'vi' ? 'Nhiều' : 'More'}</span>
+              </span>
+            </div>
           </div>
         </div>
       </section>
@@ -134,7 +218,16 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
             {barGames.length === 0 ? (
               <p className="muted-text">{t(language, 'noGamesYet')}</p>
             ) : (
-              <svg viewBox="0 0 320 96" style={{ width: '100%', height: '96px' }}>
+              <svg
+                role="img"
+                aria-label={
+                  language === 'vi'
+                    ? `Biểu đồ số nước đi của ${barGames.length} ván gần nhất`
+                    : `Game length chart for the last ${barGames.length} games`
+                }
+                viewBox="0 0 320 96"
+                style={{ width: '100%', height: '96px' }}
+              >
                 {barGames.map((g, idx) => {
                   const h = Math.max(6, (g.moves.length / maxPlies) * 80)
                   const w = Math.max(8, 280 / barGames.length - 4)
@@ -158,6 +251,38 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
 
       <section className="panel">
         <div className="panel-head">
+          <h2>{language === 'vi' ? 'Hồ sơ kỹ năng (dữ liệu thực)' : 'Skill Profile (Evidence-Based)'}</h2>
+        </div>
+        <div className="panel-body">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem' }}>
+            {skillProfile.map((metric) => (
+              <div key={metric.id} className="stat-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem' }}>
+                  <span className="stat-label">{language === 'vi' ? metric.labelVi : metric.labelEn}</span>
+                  <strong className="mono" style={{ fontSize: '0.95rem' }}>
+                    {metric.score !== null ? `${metric.score}%` : '—'}
+                  </strong>
+                </div>
+                <div className="progress-track" aria-hidden="true">
+                  <div className="progress-fill" style={{ width: `${metric.score ?? 0}%` }} />
+                </div>
+                <span className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                  {metric.score !== null
+                    ? language === 'vi'
+                      ? metric.detailVi
+                      : metric.detailEn
+                    : language === 'vi'
+                      ? `Chưa đủ dữ liệu (${metric.sampleCount}/${metric.minSample})`
+                      : `Insufficient data (${metric.sampleCount}/${metric.minSample})`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
           <h2>{t(language, 'botScoreboard')}</h2>
         </div>
         <div className="panel-body">
@@ -173,7 +298,7 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
                   {language === 'vi' ? bot.styleVi : bot.styleEn}
                 </span>
                 <span className="mono" style={{ fontSize: '0.75rem', marginTop: '0.2rem' }}>
-                  {wins}W / {draws}D / {losses}L
+                  {wdlText({ win: wins, draw: draws, loss: losses })}
                 </span>
               </div>
             ))}

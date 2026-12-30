@@ -375,8 +375,19 @@ export function PlayView({
       </div>
 
       {setupOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => onToggleSetup(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onToggleSetup(false)
+          }}
+        >
         <form
-          className="panel"
+          className="panel modal-card"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t(lang, 'newGame')}
+          onClick={(e) => e.stopPropagation()}
           onSubmit={(event) => {
             event.preventDefault()
             const chosen = getBotById(selectedBotId) ?? botProfiles[2]
@@ -619,6 +630,7 @@ export function PlayView({
             )}
           </div>
         </form>
+        </div>
       )}
 
       <div className={game.playVariant === 'coach' ? 'play-layout play-layout--coach' : 'play-layout'}>

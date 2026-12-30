@@ -4,6 +4,7 @@ import { chessLessons } from './lessons'
 
 describe('interactive lessons', () => {
   it('contains only legal verified exercises', () => {
+    expect(chessLessons.length).toBeGreaterThanOrEqual(30)
     for (const lesson of chessLessons) {
       expect(lesson.exercises.length).toBeGreaterThan(0)
       for (const ex of lesson.exercises) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Chess } from 'chess.js'
-import { adaptiveBotConfig, getBotById } from './bots'
+import { adaptiveBotConfig, getBotById, selectPersonalityMove } from './bots'
+import type { BotProfile } from './bots'
 import { buildPosition, fromUci, playMove, settleTimeout, toUci } from './chess'
 import type { GameRecord, MoveInput } from './chess'
 import { pauseClock } from './clock'
@@ -136,9 +137,10 @@ export function useGameRuntime(
         const currentEngine = (engine.current ??= createEngine())
         let depth = game.engineDepth ?? 8
         let skillLevel = 20
+        let profile: BotProfile | undefined
         if (isEve) {
           const activeBotId = position.turn() === 'w' ? game.eveBotWhiteId : game.eveBotBlackId
-          const profile = getBotById(activeBotId)
+          profile = getBotById(activeBotId)
           depth = profile?.depth ?? 8
           skillLevel = profile?.skillLevel ?? 12
         } else if (game.playVariant === 'adaptive') {
@@ -146,19 +148,23 @@ export function useGameRuntime(
           depth = cfg.depth
           skillLevel = cfg.skillLevel
         } else {
-          const profile = getBotById(game.botId)
+          profile = getBotById(game.botId)
           depth = profile?.depth ?? game.engineDepth ?? 8
           skillLevel = profile?.skillLevel ?? 20
         }
 
+        const multiPv = profile && profile.personality !== 'max' ? 3 : 1
         const result = await currentEngine.search({
           fen: buildPosition(game, 0).fen(),
           moves: game.moves.map(toUci),
           depth,
           skillLevel,
+          multiPv,
         })
         if (!active) return
-        const move = result.bestMove && fromUci(result.bestMove)
+        const move =
+          selectPersonalityMove(position.fen(), result.lines ?? [], profile) ??
+          (result.bestMove ? fromUci(result.bestMove) : null)
         const next = move && playMove(game, move)
         if (!next) throw new Error('Stockfish did not return a legal move.')
         updateGame(next, game)

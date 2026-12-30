@@ -177,4 +177,40 @@ describe('local chess games', () => {
     expect(next).not.toBeNull()
     expect(buildPosition(next!).get('e4')).toEqual({ type: 'p', color: 'w' })
   })
+
+  it('rejects castling through check and handles stalemate and insufficient material', () => {
+    const castleBlocked: GameRecord = {
+      ...createGame(),
+      startingFen: '4k3/8/8/8/8/8/5r2/4K2R w K - 0 1',
+    }
+    expect(playMove(castleBlocked, { from: 'e1', to: 'g1' })).toBeNull()
+
+    const stalemate: GameRecord = {
+      ...createGame(),
+      startingFen: '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1',
+    }
+    expect(gameOutcome(stalemate)).toEqual({ winner: null, reason: 'stalemate' })
+
+    const insufficient: GameRecord = {
+      ...createGame(),
+      startingFen: '8/8/8/8/8/8/4K3/4k3 w - - 0 1',
+    }
+    expect(gameOutcome(insufficient)).toEqual({ winner: null, reason: 'insufficient material' })
+  })
+
+  it('treats timeout against bare king as draw and against mating material as loss', () => {
+    const drawTimeout: GameRecord = {
+      ...createGame(),
+      startingFen: '8/8/8/8/8/8/4KP2/4k3 w - - 0 1',
+      timedOutBy: 'w',
+    }
+    expect(gameOutcome(drawTimeout)).toEqual({ winner: null, reason: 'timeout' })
+
+    const winTimeout: GameRecord = {
+      ...createGame(),
+      startingFen: '4k2r/8/8/8/8/8/4K3/8 w - - 0 1',
+      timedOutBy: 'w',
+    }
+    expect(gameOutcome(winTimeout)).toEqual({ winner: 'b', reason: 'timeout' })
+  })
 })

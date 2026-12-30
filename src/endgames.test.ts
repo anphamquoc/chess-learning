@@ -5,7 +5,7 @@ import { starterMistakes } from './mistakes'
 
 describe('endgame exercises & starter mistakes', () => {
   it('defines only valid legal endgame FEN positions', () => {
-    expect(endgameExercises.length).toBeGreaterThanOrEqual(20)
+    expect(endgameExercises.length).toBeGreaterThanOrEqual(40)
     for (const ex of endgameExercises) {
       const pos = new Chess(ex.fen)
       expect(pos.moves().length).toBeGreaterThan(0)

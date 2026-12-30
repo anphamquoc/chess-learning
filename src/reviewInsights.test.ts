@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { classifyReviewedMove, computePhaseAccuracy, estimateGameElo, explainReviewedMove } from './reviewInsights'
+import { createGame } from './chess'
+import {
+  MIN_PERFORMANCE_SAMPLE,
+  classifyGamePhase,
+  classifyReviewedMove,
+  computeMoveLossCp,
+  computePhaseAccuracy,
+  estimateGameElo,
+  estimatePerformanceRating,
+  explainReviewedMove,
+  exportAnnotatedReviewPgn,
+  formatUciPvToSan,
+} from './reviewInsights'
 
 describe('review insights', () => {
   it('classifies moves by loss and book status', () => {
@@ -11,19 +23,90 @@ describe('review insights', () => {
     expect(classifyReviewedMove({ lossCp: 320 })).toBe('blunder')
   })
 
-  it('estimates game Elo and phase accuracies', () => {
-    expect(estimateGameElo(100)).toBeGreaterThan(estimateGameElo(60))
-    const phases = computePhaseAccuracy(
+  it('never assigns middlegame or endgame accuracy to a 2-ply opening game (BUG-002)', () => {
+    const empty = computePhaseAccuracy([], 0)
+    expect(empty.opening).toBeNull()
+    expect(empty.middlegame).toBeNull()
+    expect(empty.endgame).toBeNull()
+
+    const onePly = computePhaseAccuracy([{ ply: 0, lossCp: 5 }], 1)
+    expect(onePly.opening).not.toBeNull()
+    expect(onePly.middlegame).toBeNull()
+    expect(onePly.endgame).toBeNull()
+
+    const twoPly = computePhaseAccuracy(
       [
-        { ply: 0, lossCp: 10 },
-        { ply: 10, lossCp: 50 },
-        { ply: 18, lossCp: 120 },
+        { ply: 0, lossCp: 5, fenBefore: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' },
+        { ply: 1, lossCp: 10, fenBefore: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1' },
       ],
-      20,
+      2,
     )
-    expect(phases.opening).not.toBeNull()
-    expect(phases.middlegame).not.toBeNull()
+    expect(twoPly.opening).not.toBeNull()
+    expect(twoPly.counts.opening).toBe(2)
+    expect(twoPly.middlegame).toBeNull()
+    expect(twoPly.counts.middlegame).toBe(0)
+    expect(twoPly.endgame).toBeNull()
+    expect(twoPly.counts.endgame).toBe(0)
+  })
+
+  it('classifies endgame-only custom positions as endgame regardless of ply', () => {
+    expect(classifyGamePhase(0, '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1')).toBe('endgame')
+    const phases = computePhaseAccuracy(
+      [{ ply: 0, lossCp: 20, fenBefore: '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1' }],
+      1,
+    )
     expect(phases.endgame).not.toBeNull()
+    expect(phases.opening).toBeNull()
+    expect(phases.middlegame).toBeNull()
+  })
+
+  it('withholds performance rating estimate for insufficient non-book samples (BUG-003)', () => {
+    expect(estimateGameElo(100)).toBeGreaterThan(estimateGameElo(60))
+    expect(estimatePerformanceRating({ accuracyPct: 99, nonBookCount: 1 })).toBeNull()
+    expect(estimatePerformanceRating({ accuracyPct: 99, nonBookCount: MIN_PERFORMANCE_SAMPLE - 1 })).toBeNull()
+    expect(estimatePerformanceRating({ accuracyPct: 90, nonBookCount: MIN_PERFORMANCE_SAMPLE })).toBe(estimateGameElo(90))
+  })
+
+  it('computes centipawn loss safely across cp and mate scores', () => {
+    expect(computeMoveLossCp({ kind: 'cp', value: 50 }, { kind: 'cp', value: -50 })).toBe(0)
+    expect(computeMoveLossCp({ kind: 'cp', value: 50 }, { kind: 'cp', value: 150 })).toBe(200)
+    expect(computeMoveLossCp({ kind: 'mate', value: 3 }, { kind: 'cp', value: 0 })).toBe(1000)
+    expect(computeMoveLossCp(undefined, { kind: 'cp', value: 0 })).toBeNull()
+  })
+
+  it('formats UCI principal variations into SAN with move numbers', () => {
+    const startFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+    expect(formatUciPvToSan(startFen, ['e2e4', 'e7e5', 'g1f3'])).toBe('1. e4 e5 2. Nf3')
+    const afterE4 = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'
+    expect(formatUciPvToSan(afterE4, ['e7e6', 'd2d4'])).toBe('1... e6 2. d4')
+    expect(formatUciPvToSan(startFen, ['e2e4', 'badmove'])).toBe('1. e4 badmove')
+  })
+
+  it('exports annotated PGN with headers and blunder comments', () => {
+    const game = {
+      ...createGame(),
+      moves: [
+        { from: 'e2' as const, to: 'e4' as const },
+        { from: 'e7' as const, to: 'e5' as const },
+      ],
+    }
+    const pgn = exportAnnotatedReviewPgn(
+      game,
+      {
+        0: {
+          before: { bestMove: 'e2e4', score: { kind: 'cp', value: 20 }, engine: 'test' },
+          after: { bestMove: 'e7e5', score: { kind: 'cp', value: -20 }, engine: 'test' },
+        },
+        1: {
+          before: { bestMove: 'c7c5', score: { kind: 'cp', value: 10 }, engine: 'test' },
+          after: { bestMove: 'g1f3', score: { kind: 'cp', value: 200 }, engine: 'test' },
+        },
+      },
+      'C20 King Pawn',
+    )
+    expect(pgn).toContain('[Annotator "Gambit Journal (Stockfish.js)"]')
+    expect(pgn).toContain('[Opening "C20 King Pawn"]')
+    expect(pgn).toContain('Mistake (-210 cp), best: c5')
   })
 
   it('produces offline explanations for missed checkmate', () => {

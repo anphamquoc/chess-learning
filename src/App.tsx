@@ -53,14 +53,49 @@ type Screen =
   | 'stats'
   | 'settings'
 
+const VALID_SCREENS = new Set<Screen>([
+  'dashboard',
+  'play',
+  'review',
+  'editor',
+  'training',
+  'study',
+  'repertoire',
+  'notebook',
+  'history',
+  'stats',
+  'settings',
+])
+
+function screenFromHash(): Screen {
+  if (typeof window === 'undefined') return 'dashboard'
+  const raw = window.location.hash.replace(/^#\/?/, '').trim() as Screen
+  return VALID_SCREENS.has(raw) ? raw : 'dashboard'
+}
+
+function setScreenHash(next: Screen) {
+  if (typeof window === 'undefined') return
+  const target = `#/${next}`
+  if (window.location.hash !== target) {
+    window.location.hash = target
+  }
+}
+
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [games, setGames] = useState<GameRecord[]>([])
   const [game, setGame] = useState(createGame)
   const activeGame = useRef(game)
-  const [screen, setScreen] = useState<Screen>('dashboard')
+  const [screen, setScreen] = useState<Screen>(() => screenFromHash())
   const [analysisFen, setAnalysisFen] = useState<string | undefined>(undefined)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gambit-sidebar-collapsed:v1') === 'true'
+    } catch {
+      return false
+    }
+  })
   const [setupOpen, setSetupOpen] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [evePaused, setEvePaused] = useState(false)
@@ -81,6 +116,14 @@ export function App() {
     applySettingsToDom(settings)
     saveSettings(settings)
   }, [settings])
+
+  useEffect(() => {
+    function onHashChange() {
+      setScreen(screenFromHash())
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -233,6 +276,7 @@ export function App() {
     }
     if (targetScreen === 'review') setAnalysisFen(undefined)
     setScreen(targetScreen)
+    setScreenHash(targetScreen)
     setMenuOpen(false)
   }
 
@@ -240,6 +284,7 @@ export function App() {
     if (next !== screen) persistPausedGame()
     if (next === 'review') setAnalysisFen(undefined)
     setScreen(next)
+    setScreenHash(next)
     setMenuOpen(false)
   }
 
@@ -301,6 +346,7 @@ export function App() {
     setReplayPly(null)
     setSetupOpen(false)
     setScreen('play')
+    setScreenHash('play')
     setMenuOpen(false)
   }
 
@@ -311,6 +357,7 @@ export function App() {
   function handleAnalyzeFen(fen: string) {
     setAnalysisFen(fen)
     setScreen('review')
+    setScreenHash('review')
     setMenuOpen(false)
   }
 
@@ -368,7 +415,6 @@ export function App() {
   }
 
   const playNav: Array<{ id: Screen; label: string; icon: typeof IconDashboard }> = [
-    { id: 'dashboard', label: t(lang, 'navDashboard'), icon: IconDashboard },
     { id: 'play', label: t(lang, 'navPlay'), icon: IconPlay },
     { id: 'review', label: t(lang, 'navReview'), icon: IconReview },
     { id: 'editor', label: t(lang, 'navEditor'), icon: IconSparkles },
@@ -376,21 +422,25 @@ export function App() {
 
   const learnNav: Array<{ id: Screen; label: string; icon: typeof IconDashboard }> = [
     { id: 'training', label: t(lang, 'navTraining'), icon: IconPuzzle },
-    { id: 'study', label: t(lang, 'navStudy'), icon: IconPuzzle },
+    { id: 'study', label: t(lang, 'navStudy'), icon: IconBook },
     { id: 'repertoire', label: t(lang, 'navRepertoire'), icon: IconBook },
+  ]
+
+  const libraryNav: Array<{ id: Screen; label: string; icon: typeof IconDashboard }> = [
     { id: 'notebook', label: t(lang, 'navNotebook'), icon: IconBook },
     { id: 'history', label: t(lang, 'navHistory'), icon: IconHistory },
     { id: 'stats', label: t(lang, 'navStats'), icon: IconReview },
-    { id: 'settings', label: t(lang, 'navSettings'), icon: IconSettings },
   ]
 
   const cmdItems: CommandItem[] = [
-    ...[...playNav, ...learnNav].map((item) => ({
+    { id: 'page-dashboard', group: 'pages' as const, label: t(lang, 'navDashboard'), run: () => openScreen('dashboard') },
+    ...[...playNav, ...learnNav, ...libraryNav].map((item) => ({
       id: `page-${item.id}`,
       group: 'pages' as const,
       label: item.label,
       run: () => openScreen(item.id),
     })),
+    { id: 'page-settings', group: 'pages' as const, label: t(lang, 'navSettings'), run: () => openScreen('settings') },
     {
       id: 'act-bot',
       group: 'actions',
@@ -412,7 +462,11 @@ export function App() {
   ]
 
   return (
-    <div className="shell" data-focus={focusMode && screen === 'play' ? 'true' : undefined}>
+    <div
+      className="shell"
+      data-focus={focusMode && (screen === 'play' || screen === 'training') ? 'true' : undefined}
+      data-collapsed={sidebarCollapsed ? 'true' : undefined}
+    >
       <div className="mobile-topbar">
         <button
           type="button"
@@ -441,17 +495,40 @@ export function App() {
       <div className="sidebar-backdrop" data-open={menuOpen} onClick={() => setMenuOpen(false)} />
 
       <aside className="sidebar" data-open={menuOpen} aria-label="Primary navigation">
-        <button type="button" className="sidebar-brand" onClick={() => openScreen('dashboard')}>
-          <span className="brand-icon">
-            <IconBrandKnight size={18} />
-          </span>
-          <span className="brand-text">Gambit Journal</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.25rem' }}>
+          <button type="button" className="sidebar-brand" onClick={() => openScreen('dashboard')} title="Gambit Journal">
+            <span className="brand-icon">
+              <IconBrandKnight size={18} />
+            </span>
+            <span className="brand-text">Gambit Journal</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            style={{ width: '1.75rem', height: '1.75rem' }}
+            aria-label={sidebarCollapsed ? t(lang, 'openMenu') : t(lang, 'closeMenu')}
+            title={sidebarCollapsed ? (lang === 'vi' ? 'Mở rộng menu' : 'Expand sidebar') : (lang === 'vi' ? 'Thu gọn menu' : 'Collapse sidebar')}
+            onClick={() => {
+              setSidebarCollapsed((prev) => {
+                const next = !prev
+                try {
+                  localStorage.setItem('gambit-sidebar-collapsed:v1', String(next))
+                } catch {
+                  // Ignore.
+                }
+                return next
+              })
+            }}
+          >
+            <IconMenu size={14} />
+          </button>
+        </div>
 
         <button
           type="button"
-          className="pill-toggle"
+          className="pill-toggle sidebar-search"
           style={{ justifyContent: 'flex-start', paddingInline: '0.65rem' }}
+          title={t(lang, 'commandSearch')}
           onClick={() => setCmdOpen(true)}
         >
           <IconSearch size={13} />
@@ -459,12 +536,24 @@ export function App() {
         </button>
 
         <nav className="sidebar-nav">
-          <span className="nav-group-label">{t(lang, 'navGroupPlay')}</span>
+          <button
+            type="button"
+            className="nav-item"
+            title={t(lang, 'navDashboard')}
+            aria-current={screen === 'dashboard' ? 'page' : undefined}
+            onClick={() => openScreen('dashboard')}
+          >
+            <IconDashboard size={17} />
+            <span>{t(lang, 'navDashboard')}</span>
+          </button>
+
+          <span className="nav-group-label nav-section-label">{t(lang, 'navGroupPlay')}</span>
           {playNav.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               className="nav-item"
+              title={label}
               aria-current={screen === id ? 'page' : undefined}
               onClick={() => openScreen(id)}
             >
@@ -473,12 +562,13 @@ export function App() {
             </button>
           ))}
 
-          <span className="nav-group-label">{t(lang, 'navGroupLearn')}</span>
+          <span className="nav-group-label nav-section-label">{lang === 'vi' ? 'Học & Luyện tập' : 'Learn & Practice'}</span>
           {learnNav.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               className="nav-item"
+              title={label}
               aria-current={screen === id ? 'page' : undefined}
               onClick={() => openScreen(id)}
             >
@@ -486,6 +576,32 @@ export function App() {
               <span>{label}</span>
             </button>
           ))}
+
+          <span className="nav-group-label nav-section-label">{lang === 'vi' ? 'Kho cá nhân' : 'Personal Library'}</span>
+          {libraryNav.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="nav-item"
+              title={label}
+              aria-current={screen === id ? 'page' : undefined}
+              onClick={() => openScreen(id)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+
+          <button
+            type="button"
+            className="nav-item"
+            title={t(lang, 'navSettings')}
+            aria-current={screen === 'settings' ? 'page' : undefined}
+            onClick={() => openScreen('settings')}
+          >
+            <IconSettings size={17} />
+            <span>{t(lang, 'navSettings')}</span>
+          </button>
         </nav>
 
         <div className="sidebar-footer">
@@ -588,9 +704,21 @@ export function App() {
           />
         )}
 
-        {screen === 'training' && <Training settings={settings} />}
+        {screen === 'training' && (
+          <Training
+            settings={settings}
+            focusMode={focusMode}
+            onToggleFocus={() => setFocusMode((f) => !f)}
+          />
+        )}
 
-        {screen === 'study' && <StudyHub settings={settings} />}
+        {screen === 'study' && (
+          <StudyHub
+            settings={settings}
+            onPlayFromFen={handlePlayFromFen}
+            onAnalyzeFen={handleAnalyzeFen}
+          />
+        )}
 
         {screen === 'repertoire' && <Repertoire settings={settings} games={games} />}
 

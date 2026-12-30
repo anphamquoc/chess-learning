@@ -1,6 +1,13 @@
 import { Chess } from 'chess.js'
-import { fromUci } from './chess'
+import { buildPosition, fromUci, gameOutcome } from './chess'
+import type { GameRecord } from './chess'
+import type { EngineResult, EngineScore } from './engine'
 import type { Language } from './settings'
+
+export const REVIEW_METHOD_VERSION = 'v2'
+export const MIN_PERFORMANCE_SAMPLE = 15
+
+export type GamePhase = 'opening' | 'middlegame' | 'endgame'
 
 export type MoveClass =
   | 'book'
@@ -47,18 +54,94 @@ export function classifyReviewedMove(params: {
   return 'blunder'
 }
 
+/**
+ * Internal centipawn-equivalent conversion for loss calculation.
+ * Mate scores are clamped to ±1000cp so mate transitions never produce NaN or null.
+ */
+export function scoreToCpEquivalent(score: EngineScore | undefined): number | null {
+  if (!score) return null
+  if (score.kind === 'mate') {
+    return score.value >= 0 ? 1000 : -1000
+  }
+  return Math.max(-1000, Math.min(1000, score.value))
+}
+
+/**
+ * Computes centipawn loss from the side-to-move's perspective before and after a move.
+ * Because engine scores are always reported from the side to move, `before + after`
+ * represents the change in advantage lost by the mover.
+ */
+export function computeMoveLossCp(
+  before: EngineScore | undefined,
+  after: EngineScore | undefined,
+): number | null {
+  const b = scoreToCpEquivalent(before)
+  const a = scoreToCpEquivalent(after)
+  if (b === null || a === null) return null
+  return Math.max(0, Math.min(1000, b + a))
+}
+
+/**
+ * Internal linear performance rating approximation based on accuracy percentage.
+ * This is an internal Gambit Journal metric — NOT an official FIDE, Chess.com, or Lichess rating.
+ */
 export function estimateGameElo(accuracyPct: number): number {
   const clamped = Math.max(20, Math.min(100, accuracyPct))
   return Math.round((400 + (clamped - 20) * 25) / 25) * 25
 }
 
-export function computePhaseAccuracy(
-  lossesByPly: Array<{ ply: number; lossCp: number }>,
-  totalPlies: number,
-): { opening: number | null; middlegame: number | null; endgame: number | null } {
-  const openingEnd = Math.min(16, Math.ceil(totalPlies * 0.25))
-  const endgameStart = Math.max(openingEnd + 1, Math.floor(totalPlies * 0.72))
+/**
+ * Returns an estimated performance rating only when there are at least
+ * `MIN_PERFORMANCE_SAMPLE` non-book, non-forced analyzed moves for that side.
+ */
+export function estimatePerformanceRating(params: {
+  accuracyPct: number
+  nonBookCount: number
+}): number | null {
+  if (params.nonBookCount < MIN_PERFORMANCE_SAMPLE) return null
+  return estimateGameElo(params.accuracyPct)
+}
 
+/**
+ * Classifies a position into opening, middlegame, or endgame.
+ * Uses material count when `fenBefore` is provided so endgame-only custom positions
+ * are never mislabeled as opening, and short opening games never leak into middlegame.
+ */
+export function classifyGamePhase(ply: number, fenBefore?: string): GamePhase {
+  if (fenBefore) {
+    try {
+      const chess = new Chess(fenBefore)
+      const values: Record<string, number> = { q: 9, r: 5, b: 3, n: 3 }
+      let material = 0
+      let queens = 0
+      for (const row of chess.board()) {
+        for (const piece of row) {
+          if (!piece) continue
+          const v = values[piece.type] ?? 0
+          material += v
+          if (piece.type === 'q') queens += 1
+        }
+      }
+      if (material <= 24 || (queens === 0 && material <= 26)) return 'endgame'
+    } catch {
+      // Fall back to ply-based heuristic if FEN cannot be parsed.
+    }
+  }
+  if (ply < 20) return 'opening'
+  if (!fenBefore && ply >= 60) return 'endgame'
+  return 'middlegame'
+}
+
+export function computePhaseAccuracy(
+  lossesByPly: Array<{ ply: number; lossCp: number; fenBefore?: string }>,
+  _totalPlies?: number,
+): {
+  opening: number | null
+  middlegame: number | null
+  endgame: number | null
+  counts: { opening: number; middlegame: number; endgame: number }
+} {
+  void _totalPlies
   const avg = (items: number[]) =>
     items.length === 0
       ? null
@@ -68,8 +151,9 @@ export function computePhaseAccuracy(
   const middlegame: number[] = []
   const endgame: number[] = []
   for (const item of lossesByPly) {
-    if (item.ply < openingEnd) opening.push(item.lossCp)
-    else if (item.ply >= endgameStart) endgame.push(item.lossCp)
+    const phase = classifyGamePhase(item.ply, item.fenBefore)
+    if (phase === 'opening') opening.push(item.lossCp)
+    else if (phase === 'endgame') endgame.push(item.lossCp)
     else middlegame.push(item.lossCp)
   }
 
@@ -77,7 +161,94 @@ export function computePhaseAccuracy(
     opening: avg(opening),
     middlegame: avg(middlegame),
     endgame: avg(endgame),
+    counts: {
+      opening: opening.length,
+      middlegame: middlegame.length,
+      endgame: endgame.length,
+    },
   }
+}
+
+export function formatUciPvToSan(fen: string, pv: readonly string[], maxMoves = 8): string {
+  if (!pv.length) return ''
+  try {
+    const chess = new Chess(fen)
+    const parts: string[] = []
+    let plyOffset = 0
+    for (const raw of pv.slice(0, maxMoves)) {
+      const mv = fromUci(raw.trim())
+      if (!mv) {
+        parts.push(raw)
+        break
+      }
+      const turn = chess.turn()
+      const moveNum = chess.moveNumber()
+      const applied = chess.move(mv)
+      if (!applied) {
+        parts.push(raw)
+        break
+      }
+      if (turn === 'w') {
+        parts.push(`${moveNum}. ${applied.san}`)
+      } else if (plyOffset === 0) {
+        parts.push(`${moveNum}... ${applied.san}`)
+      } else {
+        parts.push(applied.san)
+      }
+      plyOffset += 1
+    }
+    return parts.join(' ')
+  } catch {
+    return pv.slice(0, maxMoves).join(' ')
+  }
+}
+
+export function exportAnnotatedReviewPgn(
+  game: GameRecord,
+  records: Record<number, { before: EngineResult; after: EngineResult | null }>,
+  openingName?: string,
+): string {
+  const chess = game.startingFen ? new Chess(game.startingFen) : new Chess()
+  const outcome = gameOutcome(game, buildPosition(game))
+  const result = outcome
+    ? outcome.winner === 'w'
+      ? '1-0'
+      : outcome.winner === 'b'
+      ? '0-1'
+      : '1/2-1/2'
+    : '*'
+
+  chess.setHeader('Event', 'Gambit Journal Review')
+  chess.setHeader('Date', game.createdAt.slice(0, 10).replace(/-/g, '.'))
+  chess.setHeader('Result', result)
+  chess.setHeader('Annotator', 'Gambit Journal (Stockfish.js)')
+  if (openingName) chess.setHeader('Opening', openingName)
+
+  for (let i = 0; i < game.moves.length; i += 1) {
+    const move = game.moves[i]
+    const beforeFen = chess.fen()
+    const applied = chess.move(move)
+    if (!applied) break
+    const rec = records[i]
+    const loss = computeMoveLossCp(rec?.before.score, rec?.after?.score)
+    if (loss !== null && loss >= 51) {
+      const cls = classifyReviewedMove({ lossCp: loss })
+      let bestSan = rec?.before.bestMove ?? ''
+      if (bestSan) {
+        try {
+          const b = new Chess(beforeFen)
+          const parsedBest = fromUci(bestSan)
+          const bm = parsedBest ? b.move(parsedBest) : null
+          if (bm) bestSan = bm.san
+        } catch {
+          // Keep UCI fallback.
+        }
+      }
+      const label = moveClassMeta[cls].labelEn
+      chess.setComment(bestSan ? `${label} (-${loss} cp), best: ${bestSan}` : `${label} (-${loss} cp)`)
+    }
+  }
+  return chess.pgn()
 }
 
 export function explainReviewedMove(params: {

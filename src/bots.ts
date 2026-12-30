@@ -1,5 +1,10 @@
-import { buildPosition, gameOutcome } from './chess'
-import type { GameRecord } from './chess'
+import { Chess } from 'chess.js'
+import { buildPosition, fromUci, gameOutcome } from './chess'
+import type { GameRecord, MoveInput } from './chess'
+import type { EngineLine } from './engine'
+import { scoreToCpEquivalent } from './reviewInsights'
+
+export type BotPersonality = 'beginner' | 'cautious' | 'aggressive' | 'positional' | 'tactical' | 'max'
 
 export interface BotProfile {
   id: string
@@ -7,6 +12,7 @@ export interface BotProfile {
   elo: number
   skillLevel: number
   depth: number
+  personality: BotPersonality
   color: string
   styleVi: string
   styleEn: string
@@ -19,6 +25,7 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 600,
     skillLevel: 1,
     depth: 2,
+    personality: 'beginner',
     color: '#58a6ff',
     styleVi: 'Người mới tập',
     styleEn: 'Beginner',
@@ -29,6 +36,7 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 1000,
     skillLevel: 4,
     depth: 5,
+    personality: 'cautious',
     color: '#3fb97c',
     styleVi: 'Cẩn trọng',
     styleEn: 'Cautious',
@@ -39,6 +47,7 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 1300,
     skillLevel: 8,
     depth: 7,
+    personality: 'aggressive',
     color: '#e3b341',
     styleVi: 'Thích tấn công',
     styleEn: 'Aggressive',
@@ -49,6 +58,7 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 1500,
     skillLevel: 11,
     depth: 9,
+    personality: 'positional',
     color: '#a371f7',
     styleVi: 'Vững chắc',
     styleEn: 'Positional',
@@ -59,6 +69,7 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 1800,
     skillLevel: 15,
     depth: 12,
+    personality: 'tactical',
     color: '#f0883e',
     styleVi: 'Chiến thuật',
     styleEn: 'Tactical',
@@ -69,11 +80,95 @@ export const botProfiles: readonly BotProfile[] = [
     elo: 2200,
     skillLevel: 20,
     depth: 15,
+    personality: 'max',
     color: '#f85149',
     styleVi: 'Tối đa sức mạnh',
     styleEn: 'Full strength',
   },
 ]
+
+const MAX_DROP_CP: Record<BotPersonality, number> = {
+  beginner: 180,
+  cautious: 45,
+  aggressive: 65,
+  positional: 35,
+  tactical: 50,
+  max: 0,
+}
+
+const CENTER_FILES = new Set(['c', 'd', 'e', 'f'])
+
+export function selectPersonalityMove(
+  fen: string,
+  lines: readonly EngineLine[],
+  profile: BotProfile | undefined,
+  rng: () => number = Math.random,
+): MoveInput | null {
+  const candidates: Array<{ move: MoveInput; san: string; cp: number; captured: boolean; check: boolean; castle: boolean }> = []
+  for (const line of lines) {
+    const first = line.pv?.[0]
+    if (!first) continue
+    const mv = fromUci(first)
+    if (!mv) continue
+    try {
+      const board = new Chess(fen)
+      const applied = board.move(mv)
+      if (!applied) continue
+      const cp = scoreToCpEquivalent(line.score) ?? 0
+      candidates.push({
+        move: mv,
+        san: applied.san,
+        cp,
+        captured: Boolean(applied.captured),
+        check: applied.san.includes('+') || applied.san.includes('#'),
+        castle: applied.san.startsWith('O-O'),
+      })
+    } catch {
+      // Skip any illegal or unparseable candidate.
+    }
+  }
+  if (!candidates.length) return null
+  if (!profile || profile.personality === 'max' || candidates.length === 1) {
+    return candidates[0].move
+  }
+
+  const bestCp = Math.max(...candidates.map((c) => c.cp))
+  const maxDrop = MAX_DROP_CP[profile.personality]
+  const eligible = candidates.filter((c) => bestCp - c.cp <= maxDrop)
+  const pool = eligible.length ? eligible : [candidates[0]]
+
+  if (profile.personality === 'beginner') {
+    const idx = Math.floor(Math.max(0, Math.min(0.9999, rng())) * pool.length)
+    return pool[idx].move
+  }
+
+  let best = pool[0]
+  let bestScore = -Infinity
+  for (const cand of pool) {
+    const dropPenalty = (bestCp - cand.cp) * 0.5
+    let bonus = 0
+    if (profile.personality === 'aggressive') {
+      if (cand.check) bonus += 40
+      if (cand.captured) bonus += 25
+    } else if (profile.personality === 'tactical') {
+      if (cand.check) bonus += 45
+      if (cand.captured) bonus += 30
+    } else if (profile.personality === 'cautious') {
+      if (cand.castle) bonus += 35
+      if (!cand.captured) bonus += 15
+    } else if (profile.personality === 'positional') {
+      if (cand.castle) bonus += 25
+      if (CENTER_FILES.has(cand.move.to[0])) bonus += 20
+      if (!cand.captured) bonus += 10
+    }
+    const score = bonus - dropPenalty
+    if (score > bestScore) {
+      bestScore = score
+      best = cand
+    }
+  }
+  return best.move
+}
 
 export function getBotById(id: string | undefined): BotProfile | undefined {
   return botProfiles.find((bot) => bot.id === id)

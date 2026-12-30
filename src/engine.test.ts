@@ -40,7 +40,7 @@ describe('Stockfish worker', () => {
     worker.receive('info string depth 9 score cp 1000')
     worker.receive('bestmove e7e5 ponder g1f3')
 
-    await expect(request).resolves.toEqual({
+    await expect(request).resolves.toMatchObject({
       bestMove: 'e7e5',
       score: { kind: 'mate', value: -2 },
       depth: 5,
@@ -111,5 +111,30 @@ describe('Stockfish worker', () => {
     await expect(engine.search({ fen: `${startingFen}\ngo infinite` })).rejects.toThrow('Invalid')
     await expect(engine.search({ fen: startingFen, moves: ['e2e4\nquit'] })).rejects.toThrow('Invalid')
     expect(makeWorker).not.toHaveBeenCalled()
+  })
+
+  it('caches full-strength analysis by position and depth and bypasses cache for weakened bots', async () => {
+    const worker = fakeWorker()
+    const makeWorker = vi.fn(() => worker)
+    const engine = createEngine({ makeWorker })
+
+    const first = engine.search({ fen: startingFen, depth: 10 })
+    worker.receive('uciok\nreadyok\ninfo depth 10 score cp 25 pv e2e4\nbestmove e2e4')
+    await expect(first).resolves.toMatchObject({ bestMove: 'e2e4', depth: 10 })
+    const callsAfterFirst = worker.postMessage.mock.calls.length
+
+    // Lower depth hits cache without messaging worker again
+    const cached = await engine.search({ fen: startingFen, depth: 8 })
+    expect(cached.bestMove).toBe('e2e4')
+    expect(cached.depth).toBe(10)
+    expect(worker.postMessage.mock.calls.length).toBe(callsAfterFirst)
+
+    // Weakened skillLevel bypasses cache
+    const botSearch = engine.search({ fen: startingFen, depth: 8, skillLevel: 5 })
+    worker.receive('info depth 8 score cp 10 pv d2d4\nbestmove d2d4')
+    await expect(botSearch).resolves.toMatchObject({ bestMove: 'd2d4', depth: 8 })
+    expect(worker.postMessage.mock.calls.length).toBeGreaterThan(callsAfterFirst)
+
+    engine.dispose()
   })
 })

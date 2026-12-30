@@ -264,9 +264,219 @@ export const endgameExercises: readonly EndgameExercise[] = [
     hintVi: 'Che chắn các nước chiếu vĩnh viễn để phong cấp.',
     hintEn: 'Shield your king from perpetual checks while preparing to promote.',
   },
+
+  // ---------- Expanded Endgame Pack (+18 positions = 40 total) ----------
+  // Checkmate (+3)
+  {
+    id: 'bn-mate-corner',
+    category: 'Checkmate',
+    difficulty: 'advanced',
+    titleVi: 'Chiếu hết Tượng + Mã (Góc cùng màu)',
+    titleEn: 'Bishop & Knight Checkmate',
+    fen: '7k/8/5K1B/5N2/8/8/8/8 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Dồn Vua Đen vào góc cùng màu với Tượng (h1 hoặc a8).',
+    hintEn: 'Drive the enemy king toward a corner matching your bishop color.',
+  },
+  {
+    id: 'arabian-endgame',
+    category: 'Checkmate',
+    difficulty: 'intermediate',
+    titleVi: 'Chiếu hết Ả Rập (Xe + Mã)',
+    titleEn: 'Arabian Checkmate',
+    fen: '7k/5R2/5N2/8/8/8/8/6K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Xe và Mã phối hợp khóa chặt Vua Đen ở h8.',
+    hintEn: 'Combine rook and knight to mate the king on h8 (Rh7#).',
+  },
+  {
+    id: 'qb-mate-net',
+    category: 'Checkmate',
+    difficulty: 'basic',
+    titleVi: 'Lưới chiếu hết Hậu + Tượng',
+    titleEn: 'Queen & Bishop Mating Net',
+    fen: '6k1/8/6B1/8/8/8/6Q1/6K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Tượng kiểm soát ô thoát để Hậu chiếu hết sát Vua.',
+    hintEn: 'Use the bishop to cover escape squares and bring the queen in.',
+  },
+
+  // Pawn (+4)
+  {
+    id: 'kp-sixth-rank-win',
+    category: 'Pawn',
+    difficulty: 'basic',
+    titleVi: 'Vua hàng 6 luôn thắng',
+    titleEn: 'King on the 6th Rank Win',
+    fen: '4k3/8/4K3/4P3/8/8/8/8 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Khi Vua đã ở hàng 6 trước Tốt, bạn luôn thắng bất kể ai đi trước.',
+    hintEn: 'With your king on the 6th rank in front of the pawn, the win is forced.',
+  },
+  {
+    id: 'kp-distant-opposition',
+    category: 'Pawn',
+    difficulty: 'intermediate',
+    titleVi: 'Đối lập từ xa (Distant Opposition)',
+    titleEn: 'Distant Opposition',
+    fen: '4k3/8/8/8/4P3/4K3/8/8 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Giữ khoảng cách số lẻ (1, 3, 5 ô) giữa hai Vua trên cùng cột.',
+    hintEn: 'Keep an odd number of squares between the kings along the file.',
+  },
+  {
+    id: 'kp-outside-passed',
+    category: 'Pawn',
+    difficulty: 'intermediate',
+    titleVi: 'Tốt thông xa (Outside Passed Pawn)',
+    titleEn: 'Outside Passed Pawn',
+    fen: '8/5p2/4k3/P7/4K3/8/5P2/8 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Đẩy tốt a5 làm mồi nhử Vua Đen rồi quay sang ăn tốt f7.',
+    hintEn: 'Use the a-pawn to decoy the black king, then capture on the kingside.',
+  },
+  {
+    id: 'kp-wrong-rook-pawn',
+    category: 'Pawn',
+    difficulty: 'advanced',
+    titleVi: 'Tốt biên (Giữ hòa)',
+    titleEn: 'Rook Pawn Fortress (Draw)',
+    fen: '7k/8/8/8/8/8/P7/K7 b - - 0 1',
+    goal: 'draw',
+    hintVi: 'Chạy Vua về góc h8 hoặc a8 trước khi đối phương khóa đường.',
+    hintEn: 'Sprint the king to the corner square to secure a draw.',
+  },
+
+  // Rook (+4)
+  {
+    id: 'rook-behind-pawn',
+    category: 'Rook',
+    difficulty: 'intermediate',
+    titleVi: 'Xe đứng sau tốt thông',
+    titleEn: 'Rook Behind the Passed Pawn',
+    fen: '4k3/8/8/4P3/8/8/8/r3R1K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Bảo vệ tốt thông và giữ Xe ở phía sau đẩy tốt tiến lên.',
+    hintEn: 'Keep your rook active behind the passed pawn as it advances.',
+  },
+  {
+    id: 'rook-vancura-draw',
+    category: 'Rook',
+    difficulty: 'advanced',
+    titleVi: 'Thế phòng thủ Vancura (Giữ hòa)',
+    titleEn: 'Vancura Defense (Draw)',
+    fen: 'R7/8/P7/1k6/8/8/8/1r4K1 b - - 0 1',
+    goal: 'draw',
+    hintVi: 'Tấn công ngang vào tốt a6 từ xa để không cho Vua Trắng nấp.',
+    hintEn: 'Check horizontally or pressure the a-pawn from the side to hold the draw.',
+  },
+  {
+    id: 'rook-short-side',
+    category: 'Rook',
+    difficulty: 'advanced',
+    titleVi: 'Phòng thủ phía ngắn (Short Side)',
+    titleEn: 'Short-Side Defense',
+    fen: '8/8/4k3/4P3/3K4/8/r7/4R3 b - - 0 1',
+    goal: 'draw',
+    hintVi: 'Đặt Xe ở phía dài để có đủ khoảng cách chiếu ngang.',
+    hintEn: 'Put your rook on the long side and keep checking the advancing king.',
+  },
+  {
+    id: 'rook-two-vs-one',
+    category: 'Rook',
+    difficulty: 'intermediate',
+    titleVi: 'Xe + 2 tốt đấu Xe + 1 tốt',
+    titleEn: 'Rook & 2 Pawns vs Rook & Pawn',
+    fen: '8/5pk1/8/6PP/8/5K2/2r5/2R5 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Kích hoạt Vua và đẩy đôi tốt liên hoàn tránh đổi tốt sớm.',
+    hintEn: 'Activate your king and push connected passed pawns patiently.',
+  },
+
+  // Minor (+4)
+  {
+    id: 'wrong-bishop-draw',
+    category: 'Minor',
+    difficulty: 'intermediate',
+    titleVi: 'Tượng sai màu tốt biên (Giữ hòa)',
+    titleEn: 'Wrong-Color Bishop Draw',
+    fen: '7k/7P/8/6K1/8/5B2/8/8 b - - 0 1',
+    goal: 'draw',
+    hintVi: 'Vua Đen chỉ cần đứng góc h8 — Tượng ô sáng không đuổi được.',
+    hintEn: 'Keep the black king trapped near h8; the bishop does not control h8.',
+  },
+  {
+    id: 'rook-vs-bishop',
+    category: 'Minor',
+    difficulty: 'advanced',
+    titleVi: 'Xe đấu Tượng (Giữ hòa)',
+    titleEn: 'Rook vs Bishop Defense',
+    fen: '4k3/8/8/8/3b4/8/8/3RK3 b - - 0 1',
+    goal: 'draw',
+    hintVi: 'Đưa Vua về góc khác màu với Tượng để tránh bị dồn ép.',
+    hintEn: 'Head toward the safe corner opposite to the bishop color.',
+  },
+  {
+    id: 'rook-vs-knight',
+    category: 'Minor',
+    difficulty: 'advanced',
+    titleVi: 'Xe đấu Mã',
+    titleEn: 'Rook vs Knight',
+    fen: '4k3/8/4n3/8/8/8/4R3/4K3 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Tách Mã ra xa Vua Đen rồi dồn cả hai về cạnh bàn.',
+    hintEn: 'Separate the knight from its king and trap the defender on the edge.',
+  },
+  {
+    id: 'knight-vs-pawn',
+    category: 'Minor',
+    difficulty: 'intermediate',
+    titleVi: 'Mã chặn Tốt thông',
+    titleEn: 'Knight Stopping a Passed Pawn',
+    fen: '8/8/8/8/3p4/8/5N2/3K2k1 w - - 0 1',
+    goal: 'draw',
+    hintVi: 'Đưa Mã phong tỏa ô trước mặt tốt (d3/d2).',
+    hintEn: 'Maneuver the knight in front of the pawn to blockade it.',
+  },
+
+  // Queen (+3)
+  {
+    id: 'q-vs-knight-pawn',
+    category: 'Queen',
+    difficulty: 'advanced',
+    titleVi: 'Hậu đấu Mã + Tốt hàng 6',
+    titleEn: 'Queen vs Knight & Pawn',
+    fen: '8/8/3n4/8/8/3p4/3k4/4Q1K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Ghim Mã hoặc ép Vua Đen rời khỏi ô bảo vệ tốt.',
+    hintEn: 'Use pins and checks to separate the knight from the pawn.',
+  },
+  {
+    id: 'q-vs-bishop-pawn',
+    category: 'Queen',
+    difficulty: 'advanced',
+    titleVi: 'Hậu đấu Tượng + Tốt',
+    titleEn: 'Queen vs Bishop & Pawn',
+    fen: '8/8/8/8/3b4/3p4/4k3/4Q1K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Tạo nước chiếu bắt đôi Vua và Tượng hoặc chặn đường phong cấp.',
+    hintEn: 'Look for forks attacking both the king and the bishop.',
+  },
+  {
+    id: 'q-vs-two-pawns',
+    category: 'Queen',
+    difficulty: 'intermediate',
+    titleVi: 'Hậu đấu 2 tốt liên hoàn',
+    titleEn: 'Queen vs Two Connected Pawns',
+    fen: '8/8/8/8/4pp2/4k3/8/Q5K1 w - - 0 1',
+    goal: 'win',
+    hintVi: 'Đặt Hậu ngay trước mặt cặp tốt để chặn tiến rồi đưa Vua lại gần.',
+    hintEn: 'Blockade the pawns directly and bring your king into the fight.',
+  },
 ]
 
 const COMPLETED_KEY = 'gambit-endgames:v1:completed'
+const SELF_REPORTED_KEY = 'gambit-endgames:v1:self'
 
 export function loadCompletedEndgames(storage: Storage = localStorage): Set<string> {
   try {
@@ -284,6 +494,28 @@ export function markEndgameCompleted(id: string, storage: Storage = localStorage
   next.add(id)
   try {
     storage.setItem(COMPLETED_KEY, JSON.stringify([...next]))
+  } catch {
+    // Ignore.
+  }
+  return next
+}
+
+export function loadSelfReportedEndgames(storage: Storage = localStorage): Set<string> {
+  try {
+    const raw = storage.getItem(SELF_REPORTED_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? new Set(parsed.filter((id) => typeof id === 'string')) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+export function markEndgameSelfReported(id: string, storage: Storage = localStorage): Set<string> {
+  const next = loadSelfReportedEndgames(storage)
+  next.add(id)
+  try {
+    storage.setItem(SELF_REPORTED_KEY, JSON.stringify([...next]))
   } catch {
     // Ignore.
   }

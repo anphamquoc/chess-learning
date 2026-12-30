@@ -7,6 +7,9 @@ export interface PackPuzzle {
   id: string
   title: string
   theme: string
+  themes?: string[]
+  openingTags?: string[]
+  source?: 'curated' | 'lichess' | 'personal'
   fen: string
   line: MoveInput[]
   rating: number
@@ -18,6 +21,9 @@ interface RawPackItem {
   id: string
   title: string
   theme: string
+  themes?: string[]
+  openingTags?: string[]
+  source?: 'curated' | 'lichess' | 'personal'
   fen: string
   line: string[]
   rating: number
@@ -127,50 +133,123 @@ export function clearCustomPuzzles(storage: Storage = localStorage): void {
   }
 }
 
-export function parseLichessCsv(csvText: string, limit = 500): PackPuzzle[] {
+export interface ImportReport {
+  valid: PackPuzzle[]
+  invalidCount: number
+  duplicateCount: number
+}
+
+export function parseLichessCsvWithReport(csvText: string, limit = 500): ImportReport {
+  const splitCsvLine = (raw: string): string[] => {
+    const clean = raw.replace(/^\uFEFF/, '')
+    const cols: string[] = []
+    let field = ''
+    let inQuotes = false
+    for (let i = 0; i < clean.length; i += 1) {
+      const ch = clean[i]
+      if (inQuotes) {
+        if (ch === '"' && clean[i + 1] === '"') {
+          field += '"'
+          i += 1
+        } else if (ch === '"') {
+          inQuotes = false
+        } else {
+          field += ch
+        }
+      } else if (ch === '"') {
+        inQuotes = true
+      } else if (ch === ',') {
+        cols.push(field)
+        field = ''
+      } else {
+        field += ch
+      }
+    }
+    cols.push(field)
+    return cols
+  }
+
   const lines = csvText.split(/\r?\n/)
-  const out: PackPuzzle[] = []
-  for (let i = 0; i < lines.length && out.length < limit; i += 1) {
+  const valid: PackPuzzle[] = []
+  const seen = new Set<string>()
+  let invalidCount = 0
+  let duplicateCount = 0
+  for (let i = 0; i < lines.length && valid.length < limit; i += 1) {
     const line = lines[i].trim()
-    if (!line || line.startsWith('PuzzleId,')) continue
-    const cols = line.split(',')
-    if (cols.length < 4) continue
-    const [puzzleId, fen, movesStr, ratingStr, , , , themesStr] = cols
+    if (!line) continue
+    const cols = splitCsvLine(line)
+    if (cols[0] === 'PuzzleId') continue
+    if (cols.length < 4) {
+      invalidCount += 1
+      continue
+    }
+    const [puzzleId, fen, movesStr, ratingStr, , , , themesStr, , openingStr] = cols
     const allMoves = movesStr.trim().split(/\s+/).filter(Boolean)
-    if (allMoves.length < 2) continue
+    if (allMoves.length < 2) {
+      invalidCount += 1
+      continue
+    }
     try {
       // Lichess format: moves[0] is opponent's last move leading into the puzzle.
       const setup = new Chess(fen.trim())
       const first = fromUci(allMoves[0])
-      if (!first || !setup.move(first)) continue
+      if (!first || !setup.move(first)) {
+        invalidCount += 1
+        continue
+      }
       const puzzleFen = setup.fen()
       const solutionUci = allMoves.slice(1)
-      const theme = (themesStr ?? 'Tactics').trim().split(/\s+/)[0] || 'Tactics'
-      const valid = validatePackPuzzle(
+      const allThemes = (themesStr ?? 'Tactics').trim().split(/\s+/).filter(Boolean)
+      const theme = allThemes[0] || 'Tactics'
+      const openingTags = (openingStr ?? '').trim().split(/\s+/).filter(Boolean)
+      const parsed = validatePackPuzzle(
         `lc-${puzzleId.trim()}`,
         `Lichess #${puzzleId.trim()}`,
         theme,
         puzzleFen,
         solutionUci,
         Number(ratingStr) || 1200,
-        'move',
+        allThemes.includes('mateIn1') ? 'mate' : 'move',
       )
-      if (valid) out.push(valid)
+      if (!parsed) {
+        invalidCount += 1
+        continue
+      }
+      parsed.themes = allThemes
+      parsed.source = 'lichess'
+      if (openingTags.length) parsed.openingTags = openingTags
+      const sig = `${parsed.fen}|${parsed.line.map((m) => m.from + m.to + (m.promotion ?? '')).join(',')}`
+      if (seen.has(sig)) {
+        duplicateCount += 1
+        continue
+      }
+      seen.add(sig)
+      valid.push(parsed)
     } catch {
-      // Skip invalid CSV row.
+      invalidCount += 1
     }
   }
-  return out
+  return { valid, invalidCount, duplicateCount }
 }
 
-export function parsePuzzleJson(jsonText: string, limit = 500): PackPuzzle[] {
+export function parseLichessCsv(csvText: string, limit = 500): PackPuzzle[] {
+  return parseLichessCsvWithReport(csvText, limit).valid
+}
+
+export function parsePuzzleJsonWithReport(jsonText: string, limit = 500): ImportReport {
   const parsed = JSON.parse(jsonText) as RawPackItem[]
   if (!Array.isArray(parsed)) throw new Error('JSON must be an array of puzzles.')
-  const out: PackPuzzle[] = []
-  for (let i = 0; i < parsed.length && out.length < limit; i += 1) {
+  const valid: PackPuzzle[] = []
+  const seen = new Set<string>()
+  let invalidCount = 0
+  let duplicateCount = 0
+  for (let i = 0; i < parsed.length && valid.length < limit; i += 1) {
     const item = parsed[i]
-    if (!item || typeof item.fen !== 'string' || !Array.isArray(item.line)) continue
-    const valid = validatePackPuzzle(
+    if (!item || typeof item.fen !== 'string' || !Array.isArray(item.line)) {
+      invalidCount += 1
+      continue
+    }
+    const candidate = validatePackPuzzle(
       item.id ?? `imp-${i}`,
       item.title ?? `Puzzle ${i + 1}`,
       item.theme ?? 'Tactics',
@@ -180,9 +259,23 @@ export function parsePuzzleJson(jsonText: string, limit = 500): PackPuzzle[] {
       item.goal ?? 'move',
       item.prompt,
     )
-    if (valid) out.push(valid)
+    if (!candidate) {
+      invalidCount += 1
+      continue
+    }
+    const sig = `${candidate.fen}|${candidate.line.map((m) => m.from + m.to + (m.promotion ?? '')).join(',')}`
+    if (seen.has(sig)) {
+      duplicateCount += 1
+      continue
+    }
+    seen.add(sig)
+    valid.push(candidate)
   }
-  return out
+  return { valid, invalidCount, duplicateCount }
+}
+
+export function parsePuzzleJson(jsonText: string, limit = 500): PackPuzzle[] {
+  return parsePuzzleJsonWithReport(jsonText, limit).valid
 }
 
 export async function loadOfflinePuzzlePack(): Promise<PackPuzzle[]> {
@@ -230,9 +323,19 @@ export function pickAdaptivePuzzle(
   excludeIds: Set<string>,
   eloBucket = 'auto',
   theme = 'all',
+  options: {
+    relativeOffset?: number | null
+    statusFilter?: 'all' | 'unsolved' | 'favorite' | 'failed'
+    learnerState?: { favorites: Set<string>; solved: Set<string>; failed: Set<string> }
+  } = {},
 ): PackPuzzle | null {
+  const { relativeOffset = null, statusFilter = 'all', learnerState } = options
+  const targetRating = relativeOffset !== null ? userRating + relativeOffset : userRating
   const filtered = pool.filter((p) => {
-    if (theme !== 'all' && p.theme !== theme) return false
+    if (theme !== 'all' && p.theme !== theme && !(p.themes?.includes(theme))) return false
+    if (statusFilter === 'unsolved' && learnerState?.solved.has(p.id)) return false
+    if (statusFilter === 'favorite' && !learnerState?.favorites.has(p.id)) return false
+    if (statusFilter === 'failed' && !learnerState?.failed.has(p.id)) return false
     if (eloBucket === 'lt1000') return p.rating < 1000
     if (eloBucket === '1000-1400') return p.rating >= 1000 && p.rating < 1400
     if (eloBucket === '1400-1800') return p.rating >= 1400 && p.rating < 1800
@@ -243,6 +346,8 @@ export function pickAdaptivePuzzle(
   const fresh = candidates.filter((p) => !excludeIds.has(p.id))
   const source = fresh.length ? fresh : candidates
   if (!source.length) return null
-  if (eloBucket !== 'auto') return source[Math.floor(Math.random() * source.length)]
-  return [...source].sort((a, b) => Math.abs(a.rating - userRating) - Math.abs(b.rating - userRating))[0]
+  if (eloBucket !== 'auto' && relativeOffset === null) {
+    return source[Math.floor(Math.random() * source.length)]
+  }
+  return [...source].sort((a, b) => Math.abs(a.rating - targetRating) - Math.abs(b.rating - targetRating))[0]
 }
