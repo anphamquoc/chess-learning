@@ -1,4 +1,5 @@
 import type { PackPuzzle } from './puzzlePack'
+import { appStorage } from './remoteStorage'
 
 export type RelativeOffset = -400 | -200 | 0 | 200 | 400
 
@@ -7,8 +8,9 @@ export type RatingFilter =
   | { kind: 'relative'; offset: RelativeOffset }
   | { kind: 'range'; min?: number; max?: number }
 
-export type AttemptStatus = 'all' | 'unsolved' | 'incorrect' | 'favorite' | 'completed'
+export type AttemptStatus = 'all' | 'unseen' | 'unsolved' | 'incorrect' | 'favorite' | 'completed'
 export type LengthFilter = 'all' | 'one' | 'multi'
+export type SourceFilter = 'all' | 'curated' | 'lichess' | 'generated' | 'personal'
 
 export interface TrainingFilters {
   rating: RatingFilter
@@ -16,6 +18,7 @@ export interface TrainingFilters {
   themeMatch: 'any' | 'all'
   status: AttemptStatus
   lengthFilter: LengthFilter
+  sourceFilter?: SourceFilter
 }
 
 export interface TrainingPreferences {
@@ -24,10 +27,28 @@ export interface TrainingPreferences {
   autoNext: boolean
 }
 
+export interface SavedTrainingPreset {
+  id: string
+  name: string
+  filters: TrainingFilters
+  createdAt: string
+}
+
+export interface WoodpeckerSet {
+  id: string
+  name: string
+  puzzleIds: string[]
+  cycle: number
+  cursor: number
+  cycleSolved: number
+  createdAt: string
+}
+
 export interface LearnerFilterState {
   favorites: Set<string>
   solved: Set<string>
   failed: Set<string>
+  attempted?: Set<string>
 }
 
 export const DEFAULT_TRAINING_FILTERS: TrainingFilters = {
@@ -36,6 +57,7 @@ export const DEFAULT_TRAINING_FILTERS: TrainingFilters = {
   themeMatch: 'any',
   status: 'all',
   lengthFilter: 'all',
+  sourceFilter: 'all',
 }
 
 export const DEFAULT_TRAINING_PREFERENCES: TrainingPreferences = {
@@ -46,6 +68,8 @@ export const DEFAULT_TRAINING_PREFERENCES: TrainingPreferences = {
 
 const FILTERS_KEY = 'gambit-training-filters:v2'
 const PREFS_KEY = 'gambit-training-prefs:v2'
+const PRESETS_KEY = 'gambit-training-presets:v1'
+const WOODPECKER_KEY = 'gambit-woodpecker-sets:v1'
 
 export function puzzleThemeKeys(puzzle: PackPuzzle): string[] {
   const set = new Set<string>()
@@ -72,7 +96,10 @@ export function filterPuzzles(
   learnerState: LearnerFilterState,
 ): PackPuzzle[] {
   if (!isRatingRangeValid(filters.rating)) return []
+  const attempted = learnerState.attempted ?? new Set<string>([...learnerState.solved, ...learnerState.failed])
+
   return pool.filter((p) => {
+    if (filters.status === 'unseen' && (attempted.has(p.id) || learnerState.solved.has(p.id) || learnerState.failed.has(p.id))) return false
     if (filters.status === 'unsolved' && learnerState.solved.has(p.id)) return false
     if (filters.status === 'completed' && !learnerState.solved.has(p.id)) return false
     if (filters.status === 'favorite' && !learnerState.favorites.has(p.id)) return false
@@ -80,6 +107,11 @@ export function filterPuzzles(
 
     if (filters.lengthFilter === 'one' && p.line.length !== 1) return false
     if (filters.lengthFilter === 'multi' && p.line.length <= 1) return false
+
+    if (filters.sourceFilter && filters.sourceFilter !== 'all') {
+      const src = p.source ?? 'curated'
+      if (src !== filters.sourceFilter) return false
+    }
 
     if (filters.themeIds.length > 0) {
       const keys = puzzleThemeKeys(p)
@@ -101,17 +133,21 @@ export function filterPuzzles(
 
 /**
  * Selects the next puzzle strictly from `filtered`.
- * Returns `null` when `filtered` is empty — never silently falls back to unrelated puzzles.
+ * Prefers unseen puzzles first when `preferredUnseenExclude` is provided,
+ * and returns `null` when `filtered` is empty — never silently falls back to unrelated puzzles.
  */
 export function pickNextFromFiltered(
   filtered: readonly PackPuzzle[],
   userRating: number,
   ratingFilter: RatingFilter,
   excludeIds: Set<string>,
+  attemptedIds?: Set<string>,
 ): PackPuzzle | null {
   if (!filtered.length) return null
   const fresh = filtered.filter((p) => !excludeIds.has(p.id))
-  const source = fresh.length ? fresh : filtered
+  const candidates = fresh.length ? fresh : filtered
+  const unseen = attemptedIds ? candidates.filter((p) => !attemptedIds.has(p.id)) : []
+  const source = unseen.length ? unseen : candidates
 
   if (ratingFilter.kind === 'adaptive') {
     return [...source].sort((a, b) => Math.abs(a.rating - userRating) - Math.abs(b.rating - userRating))[0]
@@ -132,6 +168,7 @@ export function countActiveFilters(filters: TrainingFilters): number {
   if (filters.themeIds.length > 0) count += 1
   if (filters.status !== 'all') count += 1
   if (filters.lengthFilter !== 'all') count += 1
+  if (filters.sourceFilter && filters.sourceFilter !== 'all') count += 1
   return count
 }
 
@@ -154,14 +191,25 @@ export function normalizeTrainingFilters(raw: unknown): TrainingFilters {
     : []
   const themeMatch: 'any' | 'all' = obj.themeMatch === 'all' ? 'all' : 'any'
   const status: AttemptStatus =
-    obj.status === 'unsolved' || obj.status === 'incorrect' || obj.status === 'favorite' || obj.status === 'completed'
+    obj.status === 'unseen' ||
+    obj.status === 'unsolved' ||
+    obj.status === 'incorrect' ||
+    obj.status === 'favorite' ||
+    obj.status === 'completed'
       ? obj.status
       : 'all'
   const lengthFilter: LengthFilter = obj.lengthFilter === 'one' || obj.lengthFilter === 'multi' ? obj.lengthFilter : 'all'
-  return { rating, themeIds, themeMatch, status, lengthFilter }
+  const sourceFilter: SourceFilter | undefined =
+    obj.sourceFilter === 'curated' ||
+    obj.sourceFilter === 'lichess' ||
+    obj.sourceFilter === 'generated' ||
+    obj.sourceFilter === 'personal'
+      ? obj.sourceFilter
+      : undefined
+  return { rating, themeIds, themeMatch, status, lengthFilter, ...(sourceFilter ? { sourceFilter } : {}) }
 }
 
-export function loadTrainingFilters(storage: Storage = localStorage): TrainingFilters {
+export function loadTrainingFilters(storage: Storage = appStorage): TrainingFilters {
   try {
     const raw = storage.getItem(FILTERS_KEY)
     return raw ? normalizeTrainingFilters(JSON.parse(raw)) : DEFAULT_TRAINING_FILTERS
@@ -170,7 +218,7 @@ export function loadTrainingFilters(storage: Storage = localStorage): TrainingFi
   }
 }
 
-export function saveTrainingFilters(filters: TrainingFilters, storage: Storage = localStorage): void {
+export function saveTrainingFilters(filters: TrainingFilters, storage: Storage = appStorage): void {
   try {
     storage.setItem(FILTERS_KEY, JSON.stringify(filters))
   } catch {
@@ -178,7 +226,7 @@ export function saveTrainingFilters(filters: TrainingFilters, storage: Storage =
   }
 }
 
-export function loadTrainingPreferences(storage: Storage = localStorage): TrainingPreferences {
+export function loadTrainingPreferences(storage: Storage = appStorage): TrainingPreferences {
   try {
     const raw = storage.getItem(PREFS_KEY)
     if (!raw) return DEFAULT_TRAINING_PREFERENCES
@@ -193,10 +241,67 @@ export function loadTrainingPreferences(storage: Storage = localStorage): Traini
   }
 }
 
-export function saveTrainingPreferences(prefs: TrainingPreferences, storage: Storage = localStorage): void {
+export function saveTrainingPreferences(prefs: TrainingPreferences, storage: Storage = appStorage): void {
   try {
     storage.setItem(PREFS_KEY, JSON.stringify(prefs))
   } catch {
     // Ignore storage quota errors.
+  }
+}
+
+export function loadSavedPresets(storage: Storage = appStorage): SavedTrainingPreset[] {
+  try {
+    const raw = storage.getItem(PRESETS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as SavedTrainingPreset[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export function saveTrainingPreset(name: string, filters: TrainingFilters, storage: Storage = appStorage): SavedTrainingPreset[] {
+  const existing = loadSavedPresets(storage)
+  const preset: SavedTrainingPreset = {
+    id: `preset-${Date.now().toString(36)}`,
+    name: name.trim().slice(0, 48) || 'Preset',
+    filters: normalizeTrainingFilters(filters),
+    createdAt: new Date().toISOString(),
+  }
+  const next = [preset, ...existing].slice(0, 20)
+  try {
+    storage.setItem(PRESETS_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore quota errors.
+  }
+  return next
+}
+
+export function deleteTrainingPreset(id: string, storage: Storage = appStorage): SavedTrainingPreset[] {
+  const next = loadSavedPresets(storage).filter((p) => p.id !== id)
+  try {
+    storage.setItem(PRESETS_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore quota errors.
+  }
+  return next
+}
+
+export function loadWoodpeckerSets(storage: Storage = appStorage): WoodpeckerSet[] {
+  try {
+    const raw = storage.getItem(WOODPECKER_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as WoodpeckerSet[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export function saveWoodpeckerSets(sets: WoodpeckerSet[], storage: Storage = appStorage): void {
+  try {
+    storage.setItem(WOODPECKER_KEY, JSON.stringify(sets.slice(0, 10)))
+  } catch {
+    // Ignore quota errors.
   }
 }

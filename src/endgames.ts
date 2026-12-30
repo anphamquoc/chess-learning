@@ -1,3 +1,4 @@
+import { appStorage } from './remoteStorage'
 export type EndgameCategory = 'Checkmate' | 'Pawn' | 'Rook' | 'Minor' | 'Queen'
 
 export interface EndgameExercise {
@@ -478,7 +479,7 @@ export const endgameExercises: readonly EndgameExercise[] = [
 const COMPLETED_KEY = 'gambit-endgames:v1:completed'
 const SELF_REPORTED_KEY = 'gambit-endgames:v1:self'
 
-export function loadCompletedEndgames(storage: Storage = localStorage): Set<string> {
+export function loadCompletedEndgames(storage: Storage = appStorage): Set<string> {
   try {
     const raw = storage.getItem(COMPLETED_KEY)
     if (!raw) return new Set()
@@ -489,7 +490,7 @@ export function loadCompletedEndgames(storage: Storage = localStorage): Set<stri
   }
 }
 
-export function markEndgameCompleted(id: string, storage: Storage = localStorage): Set<string> {
+export function markEndgameCompleted(id: string, storage: Storage = appStorage): Set<string> {
   const next = loadCompletedEndgames(storage)
   next.add(id)
   try {
@@ -500,7 +501,7 @@ export function markEndgameCompleted(id: string, storage: Storage = localStorage
   return next
 }
 
-export function loadSelfReportedEndgames(storage: Storage = localStorage): Set<string> {
+export function loadSelfReportedEndgames(storage: Storage = appStorage): Set<string> {
   try {
     const raw = storage.getItem(SELF_REPORTED_KEY)
     if (!raw) return new Set()
@@ -511,7 +512,7 @@ export function loadSelfReportedEndgames(storage: Storage = localStorage): Set<s
   }
 }
 
-export function markEndgameSelfReported(id: string, storage: Storage = localStorage): Set<string> {
+export function markEndgameSelfReported(id: string, storage: Storage = appStorage): Set<string> {
   const next = loadSelfReportedEndgames(storage)
   next.add(id)
   try {

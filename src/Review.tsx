@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import type { BoardArrow, SquareBadge } from './Board'
 import { Coach } from './Coach'
@@ -10,6 +11,7 @@ import type { EngineLine, EngineResult } from './engine'
 import { t } from './i18n'
 import { IconChevronLeft, IconChevronRight, IconFlip, IconPlay, IconRefresh, IconSparkles, IconUndo, IconX } from './Icons'
 import { upsertMistake } from './mistakes'
+import { pinPersonalPuzzle } from './puzzleStore'
 import { detectOpening } from './openings'
 import {
   MIN_PERFORMANCE_SAMPLE,
@@ -62,12 +64,16 @@ function lossForRecord(record: SavedReview | undefined): number | null {
 export function Review({
   game,
   settings,
+  user = null,
+  onOpenAuth,
   initialFen,
   onPlayFromFen,
   onBack,
 }: {
   game: GameRecord
   settings: AppSettings
+  user?: AuthUser | null
+  onOpenAuth?: () => void
   initialFen?: string
   onPlayFromFen: (fen: string) => void
   onBack: () => void
@@ -96,6 +102,7 @@ export function Review({
   const [sandboxBusy, setSandboxBusy] = useState(false)
   const [liveAnalysis, setLiveAnalysis] = useState(false)
   const [pgnCopied, setPgnCopied] = useState(false)
+  const [savedPersonalMsg, setSavedPersonalMsg] = useState('')
   const [threatArrow, setThreatArrow] = useState<BoardArrow | null>(null)
   const [branches, setBranches] = useState<Array<{ id: string; name: string; moves: MoveInput[] }>>([])
 
@@ -293,6 +300,8 @@ export function Review({
             playedMove: played ? toUci(played) : undefined,
             lossCp: cpLoss,
             source: 'review',
+            sourceGameId: game.id,
+            sourcePly: ply,
             label: `${notation[ply] ?? ''} (${classifyReviewedMove({ lossCp: cpLoss })})`,
           })
         }
@@ -357,6 +366,8 @@ export function Review({
             playedMove: uciMoves[i],
             lossCp: cpLoss,
             source: 'review',
+            sourceGameId: game.id,
+            sourcePly: i,
             label: `${notation[i] ?? uciMoves[i]} (${classifyReviewedMove({ lossCp: cpLoss })})`,
           })
         }
@@ -989,6 +1000,44 @@ export function Review({
                     >
                       {t(lang, 'tryPosition')}
                     </button>
+                    {record.before.bestMove && loss !== null && loss >= 150 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const mv = fromUci(record.before.bestMove!)
+                          if (!mv) return
+                          const pid = `pers-${game.id}-${ply}`
+                          void pinPersonalPuzzle({
+                            id: pid,
+                            title: lang === 'vi' ? `Sai lầm ván đấu #${Math.floor(ply / 2) + 1}` : `Game mistake #${Math.floor(ply / 2) + 1}`,
+                            theme: 'Personal mistake',
+                            themes: ['Personal mistake'],
+                            source: 'personal',
+                            fen: position.fen(),
+                            line: [mv],
+                            rating: 1200,
+                            goal: 'move',
+                            provisional: true,
+                            provenance: { sourceGameId: game.id, sourcePly: ply, license: 'private' },
+                          }).then(() => {
+                            upsertMistake({
+                              fen: position.fen(),
+                              bestMove: record.before.bestMove!,
+                              playedMove: played ? toUci(played) : undefined,
+                              lossCp: loss,
+                              source: 'review',
+                              sourceGameId: game.id,
+                              sourcePly: ply,
+                              puzzleId: pid,
+                            })
+                            setSavedPersonalMsg(lang === 'vi' ? 'Đã lưu thành câu đố cá nhân & SRS.' : 'Saved as personal puzzle & SRS.')
+                          })
+                        }}
+                      >
+                        {lang === 'vi' ? 'Lưu làm câu đố cá nhân' : 'Save as personal puzzle'}
+                      </button>
+                    )}
                     {!showLine && (
                       <button
                         type="button"
@@ -1004,11 +1053,14 @@ export function Review({
                     )}
                   </div>
                 )}
+                {savedPersonalMsg && <p className="status-ok" role="status">{savedPersonalMsg}</p>}
                 {retryMessage && <p className="status-ok" role="status">{retryMessage}</p>}
                 {record.before.bestMove && (
                   <Coach
                     key={ply}
                     language={lang}
+                    user={user}
+                    onOpenAuth={onOpenAuth}
                     fen={position.fen()}
                     bestMove={record.before.bestMove}
                     playedMove={played && toUci(played)}

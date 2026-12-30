@@ -5,6 +5,7 @@ import type { Color } from './chess'
 import { t } from './i18n'
 import { IconCheck, IconCopy, IconFlip, IconPlay, IconRefresh, IconReview, IconTrash, IconX } from './Icons'
 import type { AppSettings } from './settings'
+import { appStorage } from './remoteStorage'
 
 type Tool = { kind: 'piece'; color: Color; type: PieceSymbol } | { kind: 'erase' }
 type SavedPosition = { id: string; name: string; fen: string; updatedAt: number }
@@ -30,10 +31,10 @@ const palettePieces: Array<{ color: Color; type: PieceSymbol }> = [
 function loadPositions(): SavedPosition[] {
   const list: SavedPosition[] = []
   try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i)
+    for (let i = 0; i < appStorage.length; i += 1) {
+      const k = appStorage.key(i)
       if (!k?.startsWith(POS_KEY)) continue
-      const raw = localStorage.getItem(k)
+      const raw = appStorage.getItem(k)
       if (!raw) continue
       const parsed = JSON.parse(raw) as SavedPosition
       if (parsed && typeof parsed.id === 'string' && typeof parsed.fen === 'string') list.push(parsed)
@@ -151,7 +152,7 @@ export function PositionEditor({
     const id = Math.random().toString(36).slice(2, 10)
     const entry: SavedPosition = { id, name: name.trim(), fen, updatedAt: Date.now() }
     try {
-      localStorage.setItem(POS_KEY + id, JSON.stringify(entry))
+      appStorage.setItem(POS_KEY + id, JSON.stringify(entry))
       setSaved(loadPositions())
       setName('')
     } catch {
@@ -161,7 +162,7 @@ export function PositionEditor({
 
   function removeSaved(id: string) {
     try {
-      localStorage.removeItem(POS_KEY + id)
+      appStorage.removeItem(POS_KEY + id)
       setSaved(loadPositions())
     } catch {
       // Ignore.

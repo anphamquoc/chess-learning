@@ -1,3 +1,4 @@
+import { appStorage } from './remoteStorage'
 export type ThemeMode = 'dark' | 'light'
 export type BoardTheme = 'emerald' | 'walnut' | 'slate' | 'midnight'
 export type Language = 'vi' | 'en'
@@ -34,7 +35,7 @@ const validBoardSizes: readonly BoardSize[] = ['compact', 'normal', 'large']
 
 export function loadSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = appStorage.getItem(STORAGE_KEY)
     if (!raw) return defaultSettings
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     return {
@@ -70,7 +71,7 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(next: AppSettings): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(next))
   } catch {
     // Ignore storage quota errors in restricted environments.
   }

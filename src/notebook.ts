@@ -1,3 +1,4 @@
+import { appStorage } from './remoteStorage'
 export interface ChessNote {
   id: string
   title: string
@@ -10,7 +11,7 @@ export interface ChessNote {
 
 const KEY_PREFIX = 'gambit-notes:v1:'
 
-export function loadNotes(storage: Storage = localStorage): ChessNote[] {
+export function loadNotes(storage: Storage = appStorage): ChessNote[] {
   const notes: ChessNote[] = []
   try {
     for (let i = 0; i < storage.length; i += 1) {
@@ -31,7 +32,7 @@ export function loadNotes(storage: Storage = localStorage): ChessNote[] {
   return notes.sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.updatedAt - a.updatedAt)
 }
 
-export function saveNote(note: ChessNote, storage: Storage = localStorage): void {
+export function saveNote(note: ChessNote, storage: Storage = appStorage): void {
   try {
     storage.setItem(KEY_PREFIX + note.id, JSON.stringify(note))
   } catch {
@@ -39,7 +40,7 @@ export function saveNote(note: ChessNote, storage: Storage = localStorage): void
   }
 }
 
-export function deleteNote(id: string, storage: Storage = localStorage): void {
+export function deleteNote(id: string, storage: Storage = appStorage): void {
   try {
     storage.removeItem(KEY_PREFIX + id)
   } catch {

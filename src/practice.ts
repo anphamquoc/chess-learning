@@ -1,3 +1,4 @@
+import { appStorage } from './remoteStorage'
 export type PracticeCategory = 'conversion' | 'defense' | 'balanced' | 'attack'
 
 export interface PracticeScenario {
@@ -202,7 +203,7 @@ export const practiceScenarios: readonly PracticeScenario[] = [
 
 const DONE_KEY = 'gambit-practice:v1:done'
 
-export function loadCompletedPractice(storage: Storage = localStorage): Set<string> {
+export function loadCompletedPractice(storage: Storage = appStorage): Set<string> {
   try {
     const raw = storage.getItem(DONE_KEY)
     if (!raw) return new Set()
@@ -213,7 +214,7 @@ export function loadCompletedPractice(storage: Storage = localStorage): Set<stri
   }
 }
 
-export function markPracticeCompleted(id: string, storage: Storage = localStorage): Set<string> {
+export function markPracticeCompleted(id: string, storage: Storage = appStorage): Set<string> {
   const next = loadCompletedPractice(storage)
   next.add(id)
   try {

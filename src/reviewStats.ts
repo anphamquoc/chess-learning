@@ -1,5 +1,6 @@
 import { engineVersion } from './engine'
 import type { EngineResult } from './engine'
+import { appStorage } from './remoteStorage'
 
 const prefix = 'gambit-review:v1:'
 const windowDays = 30
@@ -22,7 +23,7 @@ function reviewKey(gameId: string, ply: number) {
 
 function readSample(key: string): Sample | null {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? 'null') as Sample | null
+    const value = JSON.parse(appStorage.getItem(key) ?? 'null') as Sample | null
     if (!value || typeof value.recordedAt !== 'number' || typeof value.review?.before?.engine !== 'string')
       return null
     return value
@@ -57,7 +58,7 @@ export function rememberReview(
     recordedAt: now,
   }
   try {
-    localStorage.setItem(reviewKey(gameId, ply), JSON.stringify(value))
+    appStorage.setItem(reviewKey(gameId, ply), JSON.stringify(value))
     return true
   } catch {
     return false
@@ -69,7 +70,7 @@ export function rememberReviewRetry(gameId: string, ply: number, solved: boolean
   const previous = readSample(key)
   if (!previous) return false
   try {
-    localStorage.setItem(
+    appStorage.setItem(
       key,
       JSON.stringify({ ...previous, retried: true, solved: previous.solved || solved }),
     )
@@ -83,8 +84,8 @@ export function reviewSummary(now = Date.now()) {
   const samples: Sample[] = []
   const oldest = now - windowDays * 86_400_000
   try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
+    for (let i = 0; i < appStorage.length; i += 1) {
+      const key = appStorage.key(i)
       if (!key?.startsWith(prefix)) continue
       const sample = readSample(key)
       if (sample && sample.recordedAt >= oldest && sample.recordedAt <= now) samples.push(sample)

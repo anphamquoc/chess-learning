@@ -36,6 +36,7 @@ import {
 import type { PracticeCategory } from './practice'
 import type { AppSettings } from './settings'
 import { multiMovePuzzles } from './trainingData'
+import { appStorage } from './remoteStorage'
 
 type StudyTab = 'mistakes' | 'lessons' | 'endgames' | 'practice' | 'middlegame' | 'calculation' | 'master' | 'vision'
 type VisionMode = 'coords' | 'color' | 'knight' | 'hanging' | 'material' | 'blindfold'
@@ -471,7 +472,7 @@ export function StudyHub({
   const [visionTime, setVisionTime] = useState(30)
   const [visionBest, setVisionBest] = useState(() => {
     try {
-      return Number(localStorage.getItem(VISION_BEST_KEY)) || 0
+      return Number(appStorage.getItem(VISION_BEST_KEY)) || 0
     } catch {
       return 0
     }
@@ -504,7 +505,7 @@ export function StudyHub({
     if (!visionActive && visionScore > visionBest) {
       setVisionBest(visionScore)
       try {
-        localStorage.setItem(VISION_BEST_KEY, String(visionScore))
+        appStorage.setItem(VISION_BEST_KEY, String(visionScore))
       } catch {
         // Ignore.
       }

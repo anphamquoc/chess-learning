@@ -7,3 +7,5 @@ test-results/
 /public/engine/
 .env
 .env.*
+!.env.example
+dataset-output/

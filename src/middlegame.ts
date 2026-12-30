@@ -1,4 +1,5 @@
 import type { MoveInput } from './chess'
+import { appStorage } from './remoteStorage'
 
 export type MiddlegameConcept =
   | 'activity'
@@ -225,7 +226,7 @@ export const middlegameScenarios: readonly MiddlegameScenario[] = [
 
 const DONE_KEY = 'gambit-middlegame:v1:done'
 
-export function loadCompletedMiddlegame(storage: Storage = localStorage): Set<string> {
+export function loadCompletedMiddlegame(storage: Storage = appStorage): Set<string> {
   try {
     const raw = storage.getItem(DONE_KEY)
     if (!raw) return new Set()
@@ -236,7 +237,7 @@ export function loadCompletedMiddlegame(storage: Storage = localStorage): Set<st
   }
 }
 
-export function markMiddlegameCompleted(id: string, storage: Storage = localStorage): Set<string> {
+export function markMiddlegameCompleted(id: string, storage: Storage = appStorage): Set<string> {
   const next = loadCompletedMiddlegame(storage)
   next.add(id)
   try {

@@ -1,8 +1,150 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { defineConfig, type Plugin } from 'vite'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 
 const publicShellFiles = ['manifest.webmanifest', 'icons/gambit-192.png', 'icons/gambit-512.png']
+const devApiRoutes = new Set(['auth', 'progress', 'datasets', 'sync', 'coach'])
+const maxDevBodyBytes = 4 * 1024 * 1024
+
+function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    let tooLarge = false
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.byteLength
+      if (total > maxBytes) {
+        tooLarge = true
+        chunks.length = 0
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (tooLarge) {
+        resolve(null)
+        return
+      }
+      resolve(chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0))
+    })
+    req.on('error', reject)
+  })
+}
+
+function sendDevJson(res: ServerResponse, status: number, body: Record<string, unknown>) {
+  res.statusCode = status
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(JSON.stringify(body))
+}
+
+function localApiDev(): Plugin {
+  return {
+    name: 'gambit-local-api-dev',
+    apply: 'serve',
+    configureServer(server) {
+      const env = loadEnv(server.config.mode || 'development', process.cwd(), '')
+      for (const [key, value] of Object.entries(env)) {
+        if (!process.env[key] && value) {
+          process.env[key] = value
+        }
+      }
+
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? '/'
+        const pathname = rawUrl.split('?', 1)[0]
+        const match = /^\/api\/([a-z0-9_-]+)(?:\/|$)/i.exec(pathname)
+        if (!match) {
+          next()
+          return
+        }
+        const route = match[1].toLowerCase()
+        if (!devApiRoutes.has(route)) {
+          next()
+          return
+        }
+
+        try {
+          const method = (req.method ?? 'GET').toUpperCase()
+          const hasBody = method !== 'GET' && method !== 'HEAD'
+          const bodyBuf = hasBody ? await readRawBody(req, maxDevBodyBytes) : Buffer.alloc(0)
+          if (bodyBuf === null) {
+            sendDevJson(res, 413, { error: 'body_too_large' })
+            return
+          }
+
+          const mod = (await import(new URL(`./api/${route}.js`, import.meta.url).href)) as {
+            default:
+              | ((request: IncomingMessage & { body?: unknown }, response: ServerResponse) => Promise<void> | void)
+              | { fetch: (request: Request) => Promise<Response> }
+          }
+
+          if (route === 'coach' && typeof mod.default === 'function') {
+            const coachReq = req as IncomingMessage & { body?: unknown }
+            const contentType = String(req.headers['content-type'] ?? '')
+            if (bodyBuf.byteLength > 0 && /^application\/json(?:\s*;|$)/i.test(contentType)) {
+              try {
+                coachReq.body = JSON.parse(bodyBuf.toString('utf8'))
+              } catch {
+                // Leave body undefined so coach.js responds with its own 400 error.
+              }
+            }
+            await mod.default(coachReq, res)
+            return
+          }
+
+          if (typeof mod.default === 'object' && typeof mod.default?.fetch === 'function') {
+            const host = req.headers.host || 'localhost:5173'
+            const url = new URL(rawUrl, `http://${host}`)
+            const headers = new Headers()
+            for (const [key, value] of Object.entries(req.headers)) {
+              if (value === undefined) continue
+              if (Array.isArray(value)) {
+                for (const item of value) headers.append(key, item)
+              } else {
+                headers.set(key, value)
+              }
+            }
+            const webReq = new Request(url, {
+              method,
+              headers,
+              body: hasBody && bodyBuf.byteLength > 0 ? bodyBuf : undefined,
+            })
+            const webRes = await mod.default.fetch(webReq)
+            res.statusCode = webRes.status
+            webRes.headers.forEach((value, key) => {
+              if (key.toLowerCase() === 'set-cookie') return
+              res.setHeader(key, value)
+            })
+            const getSetCookie = (webRes.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie
+            const cookies =
+              typeof getSetCookie === 'function'
+                ? getSetCookie.call(webRes.headers)
+                : (() => {
+                    const single = webRes.headers.get('set-cookie')
+                    return single ? [single] : []
+                  })()
+            if (cookies.length > 0) {
+              res.setHeader('Set-Cookie', cookies)
+            }
+            const out = Buffer.from(await webRes.arrayBuffer())
+            res.end(out)
+            return
+          }
+
+          next()
+        } catch {
+          if (!res.headersSent) {
+            sendDevJson(res, 500, { error: 'dev_api_error' })
+          } else {
+            res.end()
+          }
+        }
+      })
+    },
+  }
+}
 
 function offlineApp(): Plugin {
   return {
@@ -32,4 +174,4 @@ function offlineApp(): Plugin {
   }
 }
 
-export default defineConfig({ plugins: [offlineApp()] })
+export default defineConfig({ plugins: [localApiDev(), offlineApp()] })

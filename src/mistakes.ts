@@ -1,6 +1,7 @@
 import { Chess } from 'chess.js'
 import { fromUci } from './chess'
 import type { MoveInput } from './chess'
+import { appStorage } from './remoteStorage'
 
 export type MistakeSource = 'review' | 'puzzle' | 'manual'
 export type SrsRating = 'again' | 'hard' | 'good' | 'easy'
@@ -12,6 +13,11 @@ export interface MistakeItem {
   playedMove?: string
   lossCp?: number
   source: MistakeSource
+  sourceGameId?: string
+  sourcePly?: number
+  puzzleId?: string
+  objective?: 'mate' | 'move'
+  schedulerVersion?: string
   label?: string
   intervalDays: number
   ease: number
@@ -38,7 +44,7 @@ const RETIRED_MISTAKES = new Set<string>([
   '4k2r/8/8/5N2/8/8/8/4K3 w - - 0 1|f5g7',
 ])
 
-export function sanitizeMistakes(storage: Storage = localStorage): number {
+export function sanitizeMistakes(storage: Storage = appStorage): number {
   let removed = 0
   const keysToRemove: string[] = []
   try {
@@ -78,7 +84,7 @@ export function sanitizeMistakes(storage: Storage = localStorage): number {
   return removed
 }
 
-export function loadMistakes(storage: Storage = localStorage): MistakeItem[] {
+export function loadMistakes(storage: Storage = appStorage): MistakeItem[] {
   sanitizeMistakes(storage)
   const items: MistakeItem[] = []
   try {
@@ -109,10 +115,14 @@ export function upsertMistake(
     playedMove?: string
     lossCp?: number
     source: MistakeSource
+    sourceGameId?: string
+    sourcePly?: number
+    puzzleId?: string
+    objective?: 'mate' | 'move'
     label?: string
   },
   now = Date.now(),
-  storage: Storage = localStorage,
+  storage: Storage = appStorage,
 ): MistakeItem {
   const bestUci =
     typeof input.bestMove === 'string'
@@ -132,6 +142,11 @@ export function upsertMistake(
         ...existing,
         lossCp: input.lossCp ?? existing.lossCp,
         playedMove: input.playedMove ?? existing.playedMove,
+        sourceGameId: input.sourceGameId ?? existing.sourceGameId,
+        sourcePly: input.sourcePly ?? existing.sourcePly,
+        puzzleId: input.puzzleId ?? existing.puzzleId,
+        objective: input.objective ?? existing.objective,
+        schedulerVersion: existing.schedulerVersion ?? 'sm2-v1',
         label: input.label ?? existing.label,
       }
     : {
@@ -141,6 +156,11 @@ export function upsertMistake(
         playedMove: input.playedMove,
         lossCp: input.lossCp,
         source: input.source,
+        sourceGameId: input.sourceGameId,
+        sourcePly: input.sourcePly,
+        puzzleId: input.puzzleId,
+        objective: input.objective,
+        schedulerVersion: 'sm2-v1',
         label: input.label,
         intervalDays: 0,
         ease: 2.5,
@@ -161,7 +181,7 @@ export function reviewMistake(
   id: string,
   rating: SrsRating,
   now = Date.now(),
-  storage: Storage = localStorage,
+  storage: Storage = appStorage,
 ): MistakeItem | null {
   const key = KEY_PREFIX + id
   let item: MistakeItem | null
@@ -216,7 +236,7 @@ export function reviewMistake(
   return next
 }
 
-export function toggleMistakeMastered(id: string, storage: Storage = localStorage): void {
+export function toggleMistakeMastered(id: string, storage: Storage = appStorage): void {
   const key = KEY_PREFIX + id
   try {
     const raw = storage.getItem(key)
@@ -228,7 +248,7 @@ export function toggleMistakeMastered(id: string, storage: Storage = localStorag
   }
 }
 
-export function deleteMistake(id: string, storage: Storage = localStorage): void {
+export function deleteMistake(id: string, storage: Storage = appStorage): void {
   try {
     storage.removeItem(KEY_PREFIX + id)
   } catch {
@@ -317,7 +337,7 @@ export const starterMistakes: readonly StarterMistake[] = [
   },
 ]
 
-export function seedStarterMistakes(lang: 'vi' | 'en', storage: Storage = localStorage): number {
+export function seedStarterMistakes(lang: 'vi' | 'en', storage: Storage = appStorage): number {
   let added = 0
   for (const item of starterMistakes) {
     upsertMistake(

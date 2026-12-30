@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { computeBotStats } from './bots'
 import { buildPosition, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
@@ -8,6 +8,11 @@ import { computeSkillProfile } from './insights'
 import { chessLessons, loadCompletedLessons } from './lessons'
 import { loadCompletedMiddlegame, middlegameScenarios } from './middlegame'
 import { loadCompletedPractice, practiceScenarios } from './practice'
+import { computePuzzleAnalytics } from './puzzleAnalytics'
+import { builtinPackPuzzles, loadOfflinePuzzlePack } from './puzzlePack'
+import type { PackPuzzle } from './puzzlePack'
+import { translateThemeLabel } from './puzzleReview'
+import { loadIndexedPuzzles } from './puzzleStore'
 import type { Language } from './settings'
 import { loadAttempts } from './trainingData'
 
@@ -16,7 +21,32 @@ function dayKey(ts: number | string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-export function StatsView({ games, language }: { games: GameRecord[]; language: Language }) {
+export function StatsView({
+  games,
+  language,
+  onPracticeTheme,
+}: {
+  games: GameRecord[]
+  language: Language
+  onPracticeTheme?: (theme: string) => void
+}) {
+  const [puzzlePool, setPuzzlePool] = useState<PackPuzzle[]>(builtinPackPuzzles)
+
+  useEffect(() => {
+    let active = true
+    void Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()]).then(([base, indexed]) => {
+      if (!active) return
+      const merged = new Map<string, PackPuzzle>()
+      for (const p of base) merged.set(p.id, p)
+      for (const p of indexed) merged.set(p.id, p)
+      setPuzzlePool(Array.from(merged.values()))
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const puzzleStats = useMemo(() => computePuzzleAnalytics(puzzlePool), [puzzlePool])
   const { heatmap, totalActivities } = useMemo(() => {
     const counts = new Map<string, number>()
     for (const g of games) {
@@ -278,6 +308,67 @@ export function StatsView({ games, language }: { games: GameRecord[]; language: 
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>{language === 'vi' ? 'Phân tích câu đố (v5)' : 'Puzzle Analytics (v5)'}</h2>
+          <span className="subtle-text mono">
+            {puzzleStats.installedUnique} {language === 'vi' ? 'đã cài' : 'installed'} · {puzzleStats.dueSrsCount} SRS
+          </span>
+        </div>
+        <div className="panel-body">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.6rem' }}>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Giải độc lập / Chưa gặp' : 'Indep. solved / Unseen'}</span>
+              <strong className="mono">{puzzleStats.independentlySolvedInScope} / {puzzleStats.unseenInScope}</strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {language === 'vi' ? `Thành thạo: ${puzzleStats.masteredInScope}` : `Mastered: ${puzzleStats.masteredInScope}`}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Chính xác lần đầu' : 'First-attempt acc.'}</span>
+              <strong className="mono">
+                {puzzleStats.firstAttemptIndependentAccuracy.rate !== null
+                  ? `${puzzleStats.firstAttemptIndependentAccuracy.rate}%`
+                  : '—'}
+              </strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {puzzleStats.firstAttemptIndependentAccuracy.independentFirstSolves}/
+                {puzzleStats.firstAttemptIndependentAccuracy.eligibleFirstAttempts}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Gợi ý / Lời giải / Bỏ qua' : 'Hint / Reveal / Skip'}</span>
+              <strong className="mono">
+                {puzzleStats.hintRate ?? '—'}% / {puzzleStats.revealRate ?? '—'}% / {puzzleStats.skipRate ?? '—'}%
+              </strong>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Kỷ lục Rush / Survival / Streak' : 'Best Rush / Survival / Streak'}</span>
+              <strong className="mono">
+                {puzzleStats.rushHighScores.rush3}/{puzzleStats.rushHighScores.rush5}/{puzzleStats.rushHighScores.survival}/{puzzleStats.rushHighScores.streak}
+              </strong>
+            </div>
+          </div>
+          {puzzleStats.weakThemes.length > 0 && (
+            <div className="field">
+              <span>{language === 'vi' ? 'Chủ đề cần ưu tiên ôn luyện:' : 'Weak themes to drill:'}</span>
+              <div className="chip-row">
+                {puzzleStats.weakThemes.map((w) => (
+                  <button
+                    key={w.theme}
+                    type="button"
+                    className="chip"
+                    onClick={() => onPracticeTheme?.(w.theme)}
+                  >
+                    {translateThemeLabel(w.theme, language)} ({w.rate}%, n={w.attempts})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

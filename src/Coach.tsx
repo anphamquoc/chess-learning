@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { AuthUser } from './authClient'
 import type { EngineScore } from './engine'
 import { t } from './i18n'
 import { classifyReviewedMove, computeMoveLossCp, explainReviewedMove } from './reviewInsights'
@@ -7,6 +8,8 @@ import type { Language } from './settings'
 
 type CoachProps = {
   language: Language
+  user?: AuthUser | null
+  onOpenAuth?: () => void
   fen: string
   bestMove: string
   playedMove?: string
@@ -14,8 +17,7 @@ type CoachProps = {
   afterScore?: EngineScore
 }
 
-export function Coach({ language, ...position }: CoachProps) {
-  const [token, setToken] = useState('')
+export function Coach({ language, user = null, onOpenAuth, ...position }: CoachProps) {
   const [prompt, setPrompt] = useState('')
   const [answer, setAnswer] = useState('')
   const [error, setError] = useState('')
@@ -26,6 +28,10 @@ export function Coach({ language, ...position }: CoachProps) {
 
   async function ask(event: FormEvent) {
     event.preventDefault()
+    if (!user) {
+      onOpenAuth?.()
+      return
+    }
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -34,8 +40,9 @@ export function Coach({ language, ...position }: CoachProps) {
     try {
       const response = await fetch('/api/coach', {
         method: 'POST',
+        credentials: 'same-origin',
         signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.trim()}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...position, prompt: prompt.trim() }),
       })
       const result = await response.json().catch(() => null)
@@ -88,17 +95,20 @@ export function Coach({ language, ...position }: CoachProps) {
         >
           {language === 'vi' ? 'Giải thích nhanh (Offline)' : 'Quick offline explanation'}
         </button>
-        <label className="field">
-          {t(language, 'coachToken')}
-          <input
-            className="input"
-            type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            required
-            autoComplete="off"
-          />
-        </label>
+        {!user && (
+          <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+            <span className="subtle-text" style={{ fontSize: '0.78rem' }}>
+              {language === 'vi'
+                ? 'Đăng nhập để hỏi AI Coach trực tuyến.'
+                : 'Sign in to ask the online AI Coach.'}
+            </span>
+            {onOpenAuth && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenAuth}>
+                {language === 'vi' ? 'Đăng nhập / Đăng ký' : 'Sign in / Register'}
+              </button>
+            )}
+          </div>
+        )}
         <label className="field">
           {t(language, 'coachQuestion')}
           <textarea
@@ -113,7 +123,7 @@ export function Coach({ language, ...position }: CoachProps) {
         <button
           type="submit"
           className="btn btn-secondary btn-sm"
-          disabled={busy || !token.trim() || !prompt.trim()}
+          disabled={busy || !user || !prompt.trim()}
           style={{ alignSelf: 'start' }}
         >
           {busy ? t(language, 'coachAsking') : t(language, 'coachAsk')}

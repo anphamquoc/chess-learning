@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { authenticateRequest, createPgSyncStore, getDatabaseUrl, isAuthConfigured } from './_auth.js'
 
 const snapshotKey = 'gambit-journal:games:v1'
 const fields = ['revision', 'games', 'deleted']
@@ -25,22 +25,14 @@ function json(body, status = 200, headers = {}) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
 }
 
-function matchesBearer(header, token) {
-  const match = /^Bearer ([!-~]{1,512})$/i.exec(header ?? '')
-  if (!match) return false
-  const digest = (value) => createHash('sha256').update(value).digest()
-  return timingSafeEqual(digest(match[1]), digest(token))
-}
-
-function credentials(env) {
-  const accessToken = env.GAMBIT_ACCESS_TOKEN
+function redisCredentials(env) {
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN
-  if (!/^[!-~]{32,512}$/.test(accessToken ?? '') || !redisToken) return null
+  if (!redisToken) return null
 
   try {
     const redisUrl = new URL(env.UPSTASH_REDIS_REST_URL)
     if (redisUrl.protocol === 'https:' && !redisUrl.username && !redisUrl.password && !redisUrl.search && !redisUrl.hash) {
-      return { redisUrl, redisToken, accessToken }
+      return { redisUrl, redisToken }
     }
   } catch {
     return null
@@ -144,22 +136,33 @@ function decodeSnapshot(result) {
   return { revision: revisionNumber(revision), games, deleted }
 }
 
-export function createSyncHandler({ env = process.env, fetchImpl = globalThis.fetch } = {}) {
+export function createSyncHandler({
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  authStore,
+  pgSyncStore,
+} = {}) {
   return async function sync(request) {
     const { method } = request
     if (!['GET', 'PUT', 'DELETE'].includes(method)) {
       return json({ error: 'method_not_allowed' }, 405, { allow: supportedMethods })
     }
-    const config = credentials(env)
-    if (!config) return json({ error: 'sync_not_configured' }, 503)
-    if (!matchesBearer(request.headers.get('authorization'), config.accessToken)) {
+    const redisConfig = redisCredentials(env)
+    const hasPg = Boolean(pgSyncStore || getDatabaseUrl(env))
+    if ((!redisConfig && !hasPg) || !isAuthConfigured({ env, store: authStore })) {
+      return json({ error: 'sync_not_configured' }, 503)
+    }
+    const auth = await authenticateRequest(request, { env, store: authStore })
+    if (!auth.ok) {
       return json({ error: 'unauthorized' }, 401, { 'www-authenticate': 'Bearer' })
     }
 
+    const usePg = auth.method === 'session' && hasPg
+
     async function redis(command) {
-      const response = await fetchImpl(config.redisUrl, {
+      const response = await fetchImpl(redisConfig.redisUrl, {
         method: 'POST',
-        headers: { authorization: `Bearer ${config.redisToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${redisConfig.redisToken}`, 'content-type': 'application/json' },
         body: JSON.stringify(command),
         redirect: 'error',
         signal: AbortSignal.timeout(8_000),
@@ -173,6 +176,29 @@ export function createSyncHandler({ env = process.env, fetchImpl = globalThis.fe
     }
 
     try {
+      if (usePg) {
+        const store = pgSyncStore ?? createPgSyncStore(env)
+        if (method === 'GET') {
+          const snap = await store.getSnapshot(auth.user.id)
+          if (!validGames(snap.games) || (snap.deleted && snap.games.length !== 0)) {
+            throw new Error('Invalid stored games')
+          }
+          return json(snap)
+        }
+        const body = await readBody(request)
+        const deleted = method === 'DELETE'
+        const validBody = onlyFields(body, deleted ? ['revision'] : ['revision', 'games']) &&
+          nonnegativeInteger(body.revision) && body.revision < Number.MAX_SAFE_INTEGER &&
+          (deleted || validGames(body.games))
+        if (!validBody) return json({ error: 'invalid_snapshot' }, 400)
+
+        const games = deleted ? [] : body.games
+        const result = await store.compareAndSetSnapshot(auth.user.id, body.revision, games, deleted)
+        if (!result.accepted) return json({ error: 'revision_conflict', revision: result.revision }, 409)
+        return json({ revision: result.revision, games, deleted })
+      }
+
+      if (!redisConfig) return json({ error: 'sync_not_configured' }, 503)
       if (method === 'GET') return json(decodeSnapshot(await redis(['HMGET', snapshotKey, ...fields])))
 
       const body = await readBody(request)

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { AuthUser } from './authClient'
 import type { GameRecord } from './chess'
 import { maxBackupBytes, readBackup, validateGames } from './gameBackup'
 import { t } from './i18n'
@@ -12,12 +13,15 @@ type Snapshot = { revision: number; games: GameRecord[]; deleted: boolean }
 export function GameData({
   onUpdate,
   language = 'vi',
+  user = null,
+  onOpenAuth,
 }: {
   embedded?: boolean
   language?: Language
+  user?: AuthUser | null
+  onOpenAuth?: () => void
   onUpdate: (games: GameRecord[]) => void
 }) {
-  const [token, setToken] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -91,10 +95,10 @@ export function GameData({
       }
       const response = await fetch('/api/sync', {
         method,
+        credentials: 'same-origin',
         signal,
         body,
         headers: {
-          Authorization: `Bearer ${token.trim()}`,
           ...(body && { 'Content-Type': 'application/json' }),
         },
       })
@@ -167,30 +171,35 @@ export function GameData({
           <h2>{t(language, 'cloudBackupTitle')}</h2>
         </div>
         <div className="panel-body">
-          <label className="field">
-            {t(language, 'coachToken')}
-            <input
-              type="password"
-              className="input"
-              value={token}
-              autoComplete="off"
-              disabled={busy}
-              onChange={(event) => {
-                setToken(event.target.value)
-                setSnapshot(null)
-                setConfirmDelete(false)
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            style={{ alignSelf: 'start' }}
-            disabled={busy || token.trim().length < 32}
-            onClick={() => void cloud('GET')}
-          >
-            {t(language, 'checkCloud')}
-          </button>
+          {!user ? (
+            <div className="field">
+              <p className="subtle-text" style={{ fontSize: '0.82rem' }}>
+                {language === 'vi'
+                  ? 'Đăng nhập hoặc đăng ký tài khoản để bật đồng bộ đám mây (PostgreSQL).'
+                  : 'Sign in or register an account to enable cloud sync (PostgreSQL).'}
+              </p>
+              {onOpenAuth && (
+                <button type="button" className="btn btn-primary btn-sm" style={{ alignSelf: 'start' }} onClick={onOpenAuth}>
+                  {language === 'vi' ? 'Đăng nhập / Đăng ký' : 'Sign in / Register'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <p className="subtle-text" style={{ fontSize: '0.8rem' }}>
+                {language === 'vi' ? 'Đang đăng nhập:' : 'Signed in as:'} <strong>{user.displayName}</strong> ({user.email})
+              </p>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ alignSelf: 'start' }}
+                disabled={busy}
+                onClick={() => void cloud('GET')}
+              >
+                {t(language, 'checkCloud')}
+              </button>
+            </>
+          )}
           {snapshot && (
             <>
               <p className="subtle-text">

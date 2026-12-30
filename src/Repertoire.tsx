@@ -8,6 +8,7 @@ import { IconCheck, IconCopy, IconFlip, IconPlay, IconPlus, IconSearch, IconTras
 import { computeOpeningStats, detectOpening, getOpeningBook, getOpeningContinuations, loadFullOpeningBook } from './openings'
 import type { OpeningEntry } from './openings'
 import type { AppSettings } from './settings'
+import { appStorage } from './remoteStorage'
 
 type Line = {
   id: string
@@ -56,10 +57,10 @@ function readLine(key: string, saved: string): Line | null {
 function readSavedLines() {
   const lines: Line[] = []
   try {
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index)
+    for (let index = 0; index < appStorage.length; index += 1) {
+      const key = appStorage.key(index)
       if (!key?.startsWith(keyPrefix)) continue
-      const saved = localStorage.getItem(key)
+      const saved = appStorage.getItem(key)
       if (!saved) continue
       try {
         const line = readLine(key, saved)
@@ -223,7 +224,7 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
 
   function remove(id: string) {
     try {
-      localStorage.removeItem(keyPrefix + id)
+      appStorage.removeItem(keyPrefix + id)
       if (lineId === id) reset()
       setSaved(readSavedLines())
     } catch {
@@ -247,7 +248,7 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
     const id = lineId ?? createGame().id
     const line: Line = { id, name: trimmed, moves, updatedAt: Date.now() }
     try {
-      localStorage.setItem(keyPrefix + id, JSON.stringify({ ...line, moves: line.moves.map(toUci) }))
+      appStorage.setItem(keyPrefix + id, JSON.stringify({ ...line, moves: line.moves.map(toUci) }))
       setLineId(id)
       setName(trimmed)
       setSaveError('')

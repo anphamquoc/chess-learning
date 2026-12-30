@@ -69,41 +69,49 @@ describe('training progress', () => {
 
   it('keeps separate attempts and skips individual corrupt records', () => {
     const data = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
+    const store: Storage = {
       get length() {
         return data.size
       },
-      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      clear: () => data.clear(),
       getItem: (key: string) => data.get(key) ?? null,
+      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        data.delete(key)
+      },
       setItem: (key: string, value: string) => {
         data.set(key, value)
       },
-    })
+    }
     const first = attempt('first', puzzleId, 1, false)
     const second = attempt('second', puzzleId, 0, true)
     data.set('gambit-training:v1:corrupt', 'not JSON')
-    saveAttempt(first)
-    saveAttempt(second)
-    expect(loadAttempts()).toEqual([second, first])
+    saveAttempt(first, store)
+    saveAttempt(second, store)
+    expect(loadAttempts(store)).toEqual([second, first])
   })
 
   it('counts solved puzzles from the offline pack and custom imports toward solvedToday', () => {
     const data = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
+    const store: Storage = {
       get length() {
         return data.size
       },
-      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      clear: () => data.clear(),
       getItem: (key: string) => data.get(key) ?? null,
+      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        data.delete(key)
+      },
       setItem: (key: string, value: string) => {
         data.set(key, value)
       },
-    })
+    }
     const pack1 = attempt('p1', 'nf-12', 0, true)
     const pack2 = attempt('p2', 'lc-abc01', 0, true)
-    saveAttempt(pack1)
-    saveAttempt(pack2)
-    expect(loadAttempts()).toHaveLength(2)
-    expect(getTrainingPlan(loadAttempts(), now).solvedToday).toBe(2)
+    saveAttempt(pack1, store)
+    saveAttempt(pack2, store)
+    expect(loadAttempts(store)).toHaveLength(2)
+    expect(getTrainingPlan(loadAttempts(store), now).solvedToday).toBe(2)
   })
 })

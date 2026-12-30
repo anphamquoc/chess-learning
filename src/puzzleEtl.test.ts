@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { parseCsvRow, processLichessRow, runEtlFromStream } from '../scripts/puzzles-etl.mjs'
+import {
+  canonicalPuzzleHash,
+  parseCsvRow,
+  processLichessRow,
+  runEtlFromStream,
+  stratifiedSamplePuzzles,
+} from '../scripts/puzzles-etl.mjs'
 
 describe('Lichess puzzle ETL pipeline', () => {
   it('parses quoted CSV fields and strips BOM', () => {
@@ -11,7 +17,6 @@ describe('Lichess puzzle ETL pipeline', () => {
   })
 
   it('applies setup move correctly including black-to-move and underpromotion', () => {
-    // White setup g8h8 -> Black to move mate is NOT possible here, test White setup -> Black plays e5f3
     const valid = processLichessRow([
       'abc01',
       '6k1/5ppp/8/8/8/8/R5PP/6K1 b - - 0 1',
@@ -32,9 +37,11 @@ describe('Lichess puzzle ETL pipeline', () => {
       expect(valid.puzzle.line).toEqual(['a2a8'])
       expect(valid.puzzle.themes).toEqual(['backRankMate', 'mateIn1'])
       expect(valid.puzzle.openingTags).toEqual(['Open_Game'])
+      expect(valid.puzzle.canonicalHash).toBe(canonicalPuzzleHash(valid.puzzle.fen, valid.puzzle.line, valid.puzzle.goal))
+      expect(valid.puzzle.setupFen).toBe('6k1/5ppp/8/8/8/8/R5PP/6K1 b - - 0 1')
+      expect(valid.puzzle.setupMoveUci).toBe('g8h8')
     }
 
-    // Invalid mateIn1 claim must be quarantined
     const badMate = processLichessRow([
       'badm',
       '6k1/5ppp/8/8/8/8/R5PP/6K1 b - - 0 1',
@@ -48,7 +55,6 @@ describe('Lichess puzzle ETL pipeline', () => {
     expect(badMate.ok).toBe(false)
     if (!badMate.ok) expect(badMate.reason).toBe('mate_in_1_not_checkmate')
 
-    // Underpromotion fixture
     const underpromo = processLichessRow([
       'up01',
       '4k3/3P4/3q4/8/8/8/8/6K1 b - - 0 1',
@@ -75,5 +81,20 @@ describe('Lichess puzzle ETL pipeline', () => {
     expect(report.duplicateCount).toBe(1)
     expect(report.quarantinedCount).toBe(1)
     expect(report.byRatingBand.lt1000).toBe(1)
+    expect(report.invalidSamples).toHaveLength(1)
+  })
+
+  it('stratified sampling is deterministic and balances rating bands', () => {
+    const sample = [
+      { id: 'a1', rating: 700, theme: 'mateIn1' },
+      { id: 'a2', rating: 720, theme: 'mateIn1' },
+      { id: 'a3', rating: 740, theme: 'mateIn1' },
+      { id: 'b1', rating: 1300, theme: 'fork' },
+      { id: 'c1', rating: 1900, theme: 'pin' },
+    ]
+    const pick1 = stratifiedSamplePuzzles(sample, 3, 7)
+    const pick2 = stratifiedSamplePuzzles(sample, 3, 7)
+    expect(pick1.map((x) => x.id)).toEqual(pick2.map((x) => x.id))
+    expect(new Set(pick1.map((x) => x.theme)).size).toBe(3)
   })
 })

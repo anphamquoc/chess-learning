@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { fetchCurrentUser, logoutAccount } from './authClient'
+import type { AuthUser } from './authClient'
+import { AuthModal } from './AuthModal'
 import { updateAdaptiveElo } from './bots'
 import { agreeDraw, buildPosition, createGame, gameOutcome, playMove, resign, settleTimeout, undoMoves } from './chess'
 import type { Color, GameRecord, MoveInput, PlayVariant } from './chess'
@@ -13,8 +16,10 @@ import {
   IconBrandKnight,
   IconDashboard,
   IconHistory,
+  IconLogOut,
   IconMenu,
   IconMoon,
+  IconPanelLeft,
   IconPlay,
   IconPuzzle,
   IconReview,
@@ -22,10 +27,23 @@ import {
   IconSettings,
   IconSparkles,
   IconSun,
+  IconUser,
   IconX,
 } from './Icons'
 import { Notebook } from './NotebookView'
 import { loadFullOpeningBook } from './openings'
+import type { PackPuzzle } from './puzzlePack'
+import { pinPersonalPuzzle } from './puzzleStore'
+import {
+  appStorage,
+  clearAppStorage,
+  flushPendingProgress,
+  getProgressSyncState,
+  hydrateProgressFromServer,
+  setProgressSyncEnabled,
+  subscribeProgressSync,
+} from './remoteStorage'
+import type { ProgressSyncState } from './remoteStorage'
 import { PlayView, timeControls } from './PlayView'
 import { PositionEditor } from './PositionEditor'
 import { Repertoire } from './Repertoire'
@@ -88,10 +106,15 @@ export function App() {
   const activeGame = useRef(game)
   const [screen, setScreen] = useState<Screen>(() => screenFromHash())
   const [analysisFen, setAnalysisFen] = useState<string | undefined>(undefined)
+  const [trainingTheme, setTrainingTheme] = useState<string | undefined>(undefined)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+  const [authOpen, setAuthOpen] = useState(false)
+  const [syncState, setSyncState] = useState<ProgressSyncState>(() => getProgressSyncState())
+  const [dataVersion, setDataVersion] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('gambit-sidebar-collapsed:v1') === 'true'
+      return appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true'
     } catch {
       return false
     }
@@ -109,7 +132,21 @@ export function App() {
   const adaptiveSettledIds = useRef(new Set<string>())
 
   useEffect(() => {
+    const unsub = subscribeProgressSync(setSyncState)
     void loadFullOpeningBook()
+    void fetchCurrentUser().then(async ({ user }) => {
+      setAuthUser(user)
+      if (user) {
+        setProgressSyncEnabled(true)
+        await hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
+        setSettings(loadSettings())
+        setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
+        setDataVersion((v) => v + 1)
+      } else {
+        setProgressSyncEnabled(false)
+      }
+    })
+    return unsub
   }, [])
 
   useEffect(() => {
@@ -461,6 +498,28 @@ export function App() {
     },
   ]
 
+  const syncDotState = authUser ? syncState : 'guest'
+  const syncLabel = authUser
+    ? syncState === 'saving'
+      ? lang === 'vi'
+        ? 'Đang lưu SQL…'
+        : 'Saving to SQL…'
+      : syncState === 'loading'
+        ? lang === 'vi'
+          ? 'Đang tải SQL…'
+          : 'Loading SQL…'
+        : syncState === 'error'
+          ? lang === 'vi'
+            ? 'Lỗi đồng bộ SQL'
+            : 'SQL sync error'
+          : lang === 'vi'
+            ? 'PostgreSQL đã đồng bộ'
+            : 'PostgreSQL synced'
+    : lang === 'vi'
+      ? 'Chưa đăng nhập (tạm RAM)'
+      : 'Guest mode (memory only)'
+  const accountInitial = authUser ? (authUser.displayName || authUser.email || '?').trim().charAt(0).toUpperCase() : ''
+
   return (
     <div
       className="shell"
@@ -495,7 +554,7 @@ export function App() {
       <div className="sidebar-backdrop" data-open={menuOpen} onClick={() => setMenuOpen(false)} />
 
       <aside className="sidebar" data-open={menuOpen} aria-label="Primary navigation">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.25rem' }}>
+        <div className="sidebar-header-row">
           <button type="button" className="sidebar-brand" onClick={() => openScreen('dashboard')} title="Gambit Journal">
             <span className="brand-icon">
               <IconBrandKnight size={18} />
@@ -504,15 +563,14 @@ export function App() {
           </button>
           <button
             type="button"
-            className="btn btn-ghost btn-icon"
-            style={{ width: '1.75rem', height: '1.75rem' }}
+            className="btn btn-ghost btn-icon sidebar-collapse-btn"
             aria-label={sidebarCollapsed ? t(lang, 'openMenu') : t(lang, 'closeMenu')}
             title={sidebarCollapsed ? (lang === 'vi' ? 'Mở rộng menu' : 'Expand sidebar') : (lang === 'vi' ? 'Thu gọn menu' : 'Collapse sidebar')}
             onClick={() => {
               setSidebarCollapsed((prev) => {
                 const next = !prev
                 try {
-                  localStorage.setItem('gambit-sidebar-collapsed:v1', String(next))
+                  appStorage.setItem('gambit-sidebar-collapsed:v1', String(next))
                 } catch {
                   // Ignore.
                 }
@@ -520,18 +578,18 @@ export function App() {
               })
             }}
           >
-            <IconMenu size={14} />
+            <IconPanelLeft size={15} />
           </button>
         </div>
 
         <button
           type="button"
           className="pill-toggle sidebar-search"
-          style={{ justifyContent: 'flex-start', paddingInline: '0.65rem' }}
           title={t(lang, 'commandSearch')}
+          aria-label={t(lang, 'commandSearch')}
           onClick={() => setCmdOpen(true)}
         >
-          <IconSearch size={13} />
+          <IconSearch size={14} />
           <span>{t(lang, 'commandSearch')}</span>
         </button>
 
@@ -605,32 +663,81 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer">
+          {authUser ? (
+            <div className="sidebar-account-card">
+              <div className="sidebar-account-info" title={`${authUser.displayName} (${authUser.email})`}>
+                <span className="sidebar-avatar" aria-hidden="true">
+                  {accountInitial}
+                </span>
+                <div className="sidebar-footer-text sidebar-account-meta">
+                  <span className="sidebar-account-name">{authUser.displayName}</span>
+                  <span className="sidebar-account-email">{authUser.email}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon sidebar-logout-btn"
+                title={lang === 'vi' ? 'Đăng xuất' : 'Sign out'}
+                aria-label={lang === 'vi' ? 'Đăng xuất' : 'Sign out'}
+                onClick={() => {
+                  void (async () => {
+                    await flushPendingProgress()
+                    setProgressSyncEnabled(false)
+                    await logoutAccount()
+                    clearAppStorage()
+                    setAuthUser(null)
+                    setSettings(loadSettings())
+                    setDataVersion((v) => v + 1)
+                  })()
+                }}
+              >
+                <IconLogOut size={15} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm sidebar-account-btn"
+              title={lang === 'vi' ? 'Đăng nhập / Đăng ký' : 'Sign in / Register'}
+              aria-label={lang === 'vi' ? 'Đăng nhập / Đăng ký' : 'Sign in / Register'}
+              onClick={() => setAuthOpen(true)}
+            >
+              <IconUser size={15} />
+              <span className="sidebar-footer-text">{lang === 'vi' ? 'Đăng nhập / Đăng ký' : 'Sign in / Register'}</span>
+            </button>
+          )}
           <div className="sidebar-toggles">
             <button
               type="button"
               className="pill-toggle"
+              title={settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}
+              aria-label={settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}
               onClick={() => setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))}
             >
               {settings.theme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />}
-              {settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}
+              <span className="sidebar-footer-text">{settings.theme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}</span>
             </button>
             <button
               type="button"
               className="pill-toggle"
+              title={lang === 'vi' ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
+              aria-label={lang === 'vi' ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
               onClick={() => setSettings((s) => ({ ...s, language: s.language === 'vi' ? 'en' : 'vi' }))}
             >
               {lang === 'vi' ? 'EN' : 'VI'}
             </button>
           </div>
-          <span className="subtle-text" style={{ textAlign: 'center', fontSize: '0.7rem' }}>
-            {t(lang, 'localFirstBadge')}
-          </span>
+          <div className="sidebar-sync-row" title={syncLabel}>
+            <span className="sidebar-sync-dot" data-state={syncDotState} aria-hidden="true" />
+            <span className="sidebar-footer-text sidebar-sync-label">{syncLabel}</span>
+          </div>
         </div>
       </aside>
 
       <main className="main-area">
         {screen === 'dashboard' && (
           <Dashboard
+            key={`dash-${dataVersion}`}
             games={games}
             language={lang}
             onResumeGame={(entry) => openGame(entry, 'play')}
@@ -690,6 +797,8 @@ export function App() {
             key={`${game.id}-${analysisFen ?? ''}`}
             game={game}
             settings={settings}
+            user={authUser}
+            onOpenAuth={() => setAuthOpen(true)}
             initialFen={analysisFen}
             onPlayFromFen={handlePlayFromFen}
             onBack={() => openScreen('play')}
@@ -706,14 +815,21 @@ export function App() {
 
         {screen === 'training' && (
           <Training
+            key={`train-${dataVersion}`}
             settings={settings}
+            user={authUser}
+            onOpenAuth={() => setAuthOpen(true)}
             focusMode={focusMode}
+            initialTheme={trainingTheme}
+            onClearInitialTheme={() => setTrainingTheme(undefined)}
             onToggleFocus={() => setFocusMode((f) => !f)}
+            onAnalyzeFen={handleAnalyzeFen}
           />
         )}
 
         {screen === 'study' && (
           <StudyHub
+            key={`study-${dataVersion}`}
             settings={settings}
             onPlayFromFen={handlePlayFromFen}
             onAnalyzeFen={handleAnalyzeFen}
@@ -745,12 +861,43 @@ export function App() {
           />
         )}
 
-        {screen === 'stats' && <StatsView games={games} language={lang} />}
+        {screen === 'stats' && (
+          <StatsView
+            key={`stats-${dataVersion}`}
+            games={games}
+            language={lang}
+            onPracticeTheme={(theme) => {
+              setTrainingTheme(theme)
+              openScreen('training')
+            }}
+          />
+        )}
 
         {screen === 'settings' && (
-          <Settings settings={settings} onChange={setSettings} onUpdateGames={reloadGameList} />
+          <Settings
+            settings={settings}
+            user={authUser}
+            onOpenAuth={() => setAuthOpen(true)}
+            onChange={setSettings}
+            onUpdateGames={reloadGameList}
+          />
         )}
       </main>
+
+      <AuthModal
+        open={authOpen}
+        lang={lang}
+        onClose={() => setAuthOpen(false)}
+        onAuthenticated={(user) => {
+          setAuthUser(user)
+          setProgressSyncEnabled(true)
+          void hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true })).then(() => {
+            setSettings(loadSettings())
+            setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
+            setDataVersion((v) => v + 1)
+          })
+        }}
+      />
 
       <CommandPalette
         open={cmdOpen}

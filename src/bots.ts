@@ -3,6 +3,7 @@ import { buildPosition, fromUci, gameOutcome } from './chess'
 import type { GameRecord, MoveInput } from './chess'
 import type { EngineLine } from './engine'
 import { scoreToCpEquivalent } from './reviewInsights'
+import { appStorage } from './remoteStorage'
 
 export type BotPersonality = 'beginner' | 'cautious' | 'aggressive' | 'positional' | 'tactical' | 'max'
 
@@ -254,7 +255,7 @@ export const handicapPresets: readonly HandicapPreset[] = [
 
 const ADAPTIVE_KEY = 'gambit-adaptive-elo:v1'
 
-export function loadAdaptiveElo(storage: Storage = localStorage): number {
+export function loadAdaptiveElo(storage: Storage = appStorage): number {
   try {
     const raw = storage.getItem(ADAPTIVE_KEY)
     const parsed = raw ? Number(raw) : NaN
@@ -266,7 +267,7 @@ export function loadAdaptiveElo(storage: Storage = localStorage): number {
 
 export function updateAdaptiveElo(
   result: 'win' | 'draw' | 'loss',
-  storage: Storage = localStorage,
+  storage: Storage = appStorage,
 ): number {
   const current = loadAdaptiveElo(storage)
   const delta = result === 'win' ? 75 : result === 'loss' ? -60 : 0

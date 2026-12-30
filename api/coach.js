@@ -1,9 +1,8 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { authenticateRequest, isAuthConfigured } from './_auth.js'
 
 const maxBodyBytes = 4096
 const requestsPerMinute = 10
 const minute = 60_000
-const bearerToken = /^[A-Za-z0-9._~+/-]{32,256}={0,2}$/
 const uciMove = /^[a-h][1-8][a-h][1-8][qrbn]?$/
 const contextFields = new Set(['fen', 'bestMove', 'playedMove', 'beforeScore', 'afterScore', 'prompt'])
 
@@ -38,14 +37,6 @@ function sameOrigin({ origin, host, 'sec-fetch-site': fetchSite }) {
   } catch {
     return false
   }
-}
-
-function authorized(authorization, expected) {
-  if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) return false
-  const token = authorization.slice(7)
-  if (!bearerToken.test(token)) return false
-  const digest = (value) => createHash('sha256').update(value).digest()
-  return timingSafeEqual(digest(token), digest(expected))
 }
 
 function validScore(score) {
@@ -120,6 +111,7 @@ export function createCoachHandler({
   env = process.env,
   fetchResponse = globalThis.fetch,
   verifyPosition = verifyLegalMoves,
+  authStore,
   now = Date.now,
 } = {}) {
   let windowStart = 0
@@ -131,13 +123,15 @@ export function createCoachHandler({
       return send(response, 405, { error: 'Use POST to ask the coach.' })
     }
     const key = env.OPENAI_API_KEY
-    const access = env.GAMBIT_ACCESS_TOKEN
-    if (!key || !bearerToken.test(access)) return send(response, 503, { error: 'The AI coach is disabled.' })
+    if (!key || !isAuthConfigured({ env, store: authStore })) {
+      return send(response, 503, { error: 'The AI coach is disabled.' })
+    }
     if (!sameOrigin(request.headers))
       return send(response, 403, { error: 'The AI coach requires a same-origin request.' })
-    if (!authorized(request.headers.authorization, access)) {
+    const auth = await authenticateRequest(request, { env, store: authStore })
+    if (!auth.ok) {
       response.setHeader('WWW-Authenticate', 'Bearer')
-      return send(response, 401, { error: 'The coach access token is invalid.' })
+      return send(response, 401, { error: 'Please sign in to use the AI coach.' })
     }
 
     const type = request.headers['content-type']?.split(';', 1)[0].trim().toLowerCase()

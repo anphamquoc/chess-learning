@@ -1,29 +1,26 @@
 import { Chess } from 'chess.js'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import type { MoveInput, Square } from './chess'
 import { t } from './i18n'
-import { IconHint, IconSearch, IconTrash, IconX } from './Icons'
+import { IconHint, IconSearch, IconX } from './Icons'
 import { upsertMistake } from './mistakes'
+import { computePuzzleAnalytics } from './puzzleAnalytics'
+import { ensureOnDemandShard, resolveTargetRatingBand } from './datasetManager'
+import { PuzzleDataCenter } from './PuzzleDataCenter'
 import {
-  builtinPackPuzzles,
-  loadOfflinePuzzlePack,
-  parseLichessCsvWithReport,
-  parsePuzzleJsonWithReport,
-} from './puzzlePack'
+  createAttemptId,
+  deriveLearnerSetsFromProgress,
+  finalizeAttempt,
+  migrateLegacyPuzzleState,
+  toggleProgressFavorite,
+} from './puzzleLifecycle'
+import type { AttemptOutcome } from './puzzleLifecycle'
+import { builtinPackPuzzles, loadOfflinePuzzlePack } from './puzzlePack'
 import type { PackPuzzle } from './puzzlePack'
-import {
-  clearIndexedPuzzles,
-  getDailyPuzzle,
-  loadFailedPuzzleIds,
-  loadFavoritePuzzleIds,
-  loadIndexedPuzzles,
-  loadSolvedPuzzleIds,
-  markPuzzleFailed,
-  markPuzzleSolved,
-  saveIndexedPuzzles,
-  toggleFavoritePuzzle,
-} from './puzzleStore'
+import { buildPostPuzzleExplanation, localizePuzzleCopy, translateThemeLabel } from './puzzleReview'
+import { getDailyPuzzle, loadIndexedPuzzles } from './puzzleStore'
 import type { AppSettings } from './settings'
 import {
   dailyGoal,
@@ -32,25 +29,37 @@ import {
   loadAttempts,
   loadPuzzleRating,
   loadRushHighScores,
-  saveAttempt,
   saveRushHighScore,
-  updatePuzzleRating,
 } from './trainingData'
 import type { RushMode } from './trainingData'
 import {
   DEFAULT_TRAINING_FILTERS,
   countActiveFilters,
+  deleteTrainingPreset,
   filterPuzzles,
   isRatingRangeValid,
+  loadSavedPresets,
   loadTrainingFilters,
   loadTrainingPreferences,
   pickNextFromFiltered,
   saveTrainingFilters,
   saveTrainingPreferences,
+  saveTrainingPreset,
 } from './trainingFilters'
-import type { AttemptStatus, LengthFilter, RatingFilter, RelativeOffset, TrainingFilters, TrainingPreferences } from './trainingFilters'
+import { appStorage } from './remoteStorage'
+import type {
+  AttemptStatus,
+  LengthFilter,
+  RatingFilter,
+  RelativeOffset,
+  SavedTrainingPreset,
+  SourceFilter,
+  TrainingFilters,
+  TrainingPreferences,
+} from './trainingFilters'
 
 type PrimaryMode = 'rated' | 'rush' | 'survival' | 'streak'
+type CatalogState = 'seed_loading' | 'ready' | 'offline_seed'
 
 const MATE_THEMES = new Set(['Back rank', 'Mate in 1', 'Mate in 2', 'Smothered mate', 'Queen and king', 'mateIn1', 'mateIn2', 'backRankMate'])
 const ENDGAME_THEMES = new Set(['Promotion', 'Endgame tactics', 'endgame'])
@@ -98,21 +107,37 @@ function ratingFromSelectValue(val: string): RatingFilter {
 
 export function Training({
   settings,
+  user = null,
+  onOpenAuth,
   focusMode = false,
+  initialTheme,
+  onClearInitialTheme,
   onToggleFocus,
+  onAnalyzeFen,
 }: {
   settings: AppSettings
+  user?: AuthUser | null
+  onOpenAuth?: () => void
   focusMode?: boolean
+  initialTheme?: string
+  onClearInitialTheme?: () => void
   onToggleFocus?: () => void
+  onAnalyzeFen?: (fen: string) => void
 }) {
   const lang = settings.language
   const [pool, setPool] = useState<PackPuzzle[]>(builtinPackPuzzles)
+  const [catalogState, setCatalogState] = useState<CatalogState>('seed_loading')
   const [mode, setMode] = useState<PrimaryMode>('rated')
   const [rushDuration, setRushDuration] = useState<'rush3' | 'rush5'>('rush3')
 
   // Unified committed filter model & separate display preferences
-  const [filters, setFilters] = useState<TrainingFilters>(() => loadTrainingFilters())
+  const [filters, setFilters] = useState<TrainingFilters>(() => {
+    const base = loadTrainingFilters()
+    return initialTheme ? { ...base, themeIds: [initialTheme] } : base
+  })
   const [prefs, setPrefs] = useState<TrainingPreferences>(() => loadTrainingPreferences())
+  const [presets, setPresets] = useState<SavedTrainingPreset[]>(() => loadSavedPresets())
+  const [presetName, setPresetName] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [draftFilters, setDraftFilters] = useState<TrainingFilters>(filters)
   const [themePickerOpen, setThemePickerOpen] = useState(false)
@@ -124,62 +149,85 @@ export function Training({
     endgame: true,
   })
   const [libraryOpen, setLibraryOpen] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
+  const [autoStreamState, setAutoStreamState] = useState<'idle' | 'syncing' | 'ready' | 'offline'>('idle')
+  const autoAttemptedKeysRef = useRef<Set<string>>(new Set())
+  const autoInFlightRef = useRef(false)
+  const autoAbortRef = useRef<AbortController | null>(null)
 
-  // Learner state (separate from catalog)
-  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavoritePuzzleIds())
-  const [solvedIds, setSolvedIds] = useState<Set<string>>(() => loadSolvedPuzzleIds())
-  const [failedIds, setFailedIds] = useState<Set<string>>(() => loadFailedPuzzleIds())
+  // Sparse learner state derived from puzzleLifecycle v2 (after non-destructive legacy migration)
+  const [favorites, setFavorites] = useState<Set<string>>(() => {
+    migrateLegacyPuzzleState()
+    return deriveLearnerSetsFromProgress().favorites
+  })
+  const [solvedIds, setSolvedIds] = useState<Set<string>>(() => deriveLearnerSetsFromProgress().solved)
+  const [failedIds, setFailedIds] = useState<Set<string>>(() => deriveLearnerSetsFromProgress().failed)
+  const [attemptedIds, setAttemptedIds] = useState<Set<string>>(() => deriveLearnerSetsFromProgress().attempted)
+  const [masteredIds, setMasteredIds] = useState<Set<string>>(() => deriveLearnerSetsFromProgress().mastered)
+
   const [rating, setRating] = useState<number>(() => loadPuzzleRating())
   const [ratingDelta, setRatingDelta] = useState<number | null>(null)
   const [seenIds, setSeenIds] = useState<Set<string>>(() => new Set())
   const [active, setActive] = useState<PackPuzzle | null>(() => builtinPackPuzzles()[0] ?? null)
+  const activeRef = useRef<PackPuzzle | null>(active)
+  activeRef.current = active
   const [step, setStep] = useState(0)
   const [status, setStatus] = useState('')
-  const [tried, setTried] = useState(false)
+  const [terminalOutcome, setTerminalOutcome] = useState<AttemptOutcome | null>(null)
+  const [replayStep, setReplayStep] = useState<number | null>(null)
+  const [wrongMoves, setWrongMoves] = useState(0)
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2 | 3>(0)
   const [seconds, setSeconds] = useState(0)
   const [solved, setSolved] = useState(false)
   const [attemptVersion, setAttemptVersion] = useState(0)
 
-  // Challenge state (Rush 3/5, Survival, Streak)
+  // Challenge state (Rush 3/5, Survival, Streak) with pre-start concealment & monotonic deadline
   const [rushActive, setRushActive] = useState(false)
+  const [rushFinished, setRushFinished] = useState(false)
   const [rushScore, setRushScore] = useState(0)
   const [rushStrikes, setRushStrikes] = useState(0)
   const [rushTime, setRushTime] = useState(180)
   const [rushIdx, setRushIdx] = useState(0)
+  const [rushQueue, setRushQueue] = useState<PackPuzzle[]>([])
   const [rushFailed, setRushFailed] = useState<PackPuzzle[]>([])
   const [rushHigh, setRushHigh] = useState(() => loadRushHighScores())
+  const rushDeadlineRef = useRef<number | null>(null)
 
-  // Import state (inside Library modal)
-  const [importText, setImportText] = useState('')
-  const [importMsg, setImportMsg] = useState('')
-  const [importErr, setImportErr] = useState('')
-
+  const sessionIdRef = useRef<string>(createAttemptId())
+  const attemptIdRef = useRef<string>(createAttemptId())
+  const attemptStartRef = useRef<number>(Date.now())
+  const movesUciRef = useRef<string[]>([])
+  const finalizedRef = useRef<boolean>(false)
+  const autoNextTimerRef = useRef<number | null>(null)
   const userInteractedRef = useRef(false)
   const activeChallengeMode: RushMode = mode === 'rush' ? rushDuration : mode === 'streak' ? 'streak' : 'survival'
 
-  const themeLabel = (theme: string): string => {
-    if (lang !== 'vi') return theme
-    const map: Record<string, string> = {
-      'Back rank': 'Hàng cuối',
-      'Mate in 1': 'Chiếu hết 1 nước',
-      'Mate in 2': 'Chiếu hết 2 nước',
-      'Smothered mate': 'Chiếu hết ngạt',
-      'Queen and king': 'Hậu & Vua',
-      'Knight fork': 'Bắt đôi Mã',
-      Pin: 'Ghim quân',
-      Skewer: 'Xiên quân',
-      'Discovered check': 'Chiếu mở',
-      'Double attack': 'Tấn công đôi',
-      Deflection: 'Đánh lạc hướng',
-      Promotion: 'Phong cấp',
-      'Endgame tactics': 'Chiến thuật tàn cuộc',
-    }
-    return map[theme] ?? theme
-  }
+  const themeLabel = useCallback((theme: string): string => translateThemeLabel(theme, lang), [lang])
 
-  // Persist committed filters & preferences
+  const syncLearnerSets = useCallback(() => {
+    const sets = deriveLearnerSetsFromProgress()
+    setFavorites(sets.favorites)
+    setSolvedIds(sets.solved)
+    setFailedIds(sets.failed)
+    setAttemptedIds(sets.attempted)
+    setMasteredIds(sets.mastered)
+  }, [])
+
+  const cancelAutoNext = useCallback(() => {
+    if (autoNextTimerRef.current !== null) {
+      window.clearTimeout(autoNextTimerRef.current)
+      autoNextTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => cancelAutoNext(), [cancelAutoNext])
+
+  useEffect(() => {
+    if (initialTheme) {
+      setFilters((prev) => ({ ...prev, themeIds: [initialTheme] }))
+      onClearInitialTheme?.()
+    }
+  }, [initialTheme, onClearInitialTheme])
+
   useEffect(() => {
     saveTrainingFilters(filters)
   }, [filters])
@@ -188,73 +236,88 @@ export function Training({
     saveTrainingPreferences(prefs)
   }, [prefs])
 
-  // Escape closes overlays first; only exits Focus mode when no overlay is open
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key !== 'Escape') return
-      if (drawerOpen) {
-        setDrawerOpen(false)
-      } else if (themePickerOpen) {
-        setThemePickerOpen(false)
-      } else if (libraryOpen) {
-        setLibraryOpen(false)
-      } else if (focusMode && onToggleFocus) {
-        onToggleFocus()
-      }
+      if (drawerOpen) setDrawerOpen(false)
+      else if (themePickerOpen) setThemePickerOpen(false)
+      else if (libraryOpen) setLibraryOpen(false)
+      else if (focusMode && onToggleFocus) onToggleFocus()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [drawerOpen, focusMode, libraryOpen, onToggleFocus, themePickerOpen])
 
-  // Load offline pack + IndexedDB custom imports
-  useEffect(() => {
-    let mounted = true
-    void Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()]).then(([base, indexed]) => {
-      if (!mounted) return
+  const reloadPool = useCallback(async () => {
+    try {
+      const [base, indexed] = await Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()])
       const merged = new Map<string, PackPuzzle>()
       for (const p of base) merged.set(p.id, p)
       for (const p of indexed) merged.set(p.id, p)
       const loaded = Array.from(merged.values()).sort((a, b) => a.rating - b.rating)
       setPool(loaded)
-      if (userInteractedRef.current) return
+      setCatalogState(loaded.length > builtinPackPuzzles().length ? 'ready' : 'offline_seed')
+      return loaded
+    } catch {
+      setCatalogState('offline_seed')
+      return builtinPackPuzzles()
+    }
+  }, [])
+
+  // Load offline pack + IndexedDB custom/catalog/personal puzzles
+  useEffect(() => {
+    let mounted = true
+    void reloadPool().then((loaded) => {
+      if (!mounted || userInteractedRef.current) return
       let restored: PackPuzzle | undefined
       try {
-        const lastId = sessionStorage.getItem('gambit-active-puzzle:v1')
+        const lastId = appStorage.getItem('gambit-active-puzzle:v1')
         if (lastId) restored = loaded.find((p) => p.id === lastId)
       } catch {
         // Ignore.
       }
-      const nextList = filterPuzzles(loaded, loadTrainingFilters(), {
-        favorites: loadFavoritePuzzleIds(),
-        solved: loadSolvedPuzzleIds(),
-        failed: loadFailedPuzzleIds(),
+      const currentSets = deriveLearnerSetsFromProgress()
+      const activeFilters = initialTheme ? { ...loadTrainingFilters(), themeIds: [initialTheme] } : loadTrainingFilters()
+      const nextList = filterPuzzles(loaded, activeFilters, {
+        favorites: currentSets.favorites,
+        solved: currentSets.solved,
+        failed: currentSets.failed,
+        attempted: currentSets.attempted,
       })
-      const picked = restored ?? pickNextFromFiltered(nextList, loadPuzzleRating(), loadTrainingFilters().rating, new Set())
+      const picked =
+        restored ??
+        pickNextFromFiltered(nextList, loadPuzzleRating(), activeFilters.rating, new Set(), currentSets.attempted)
       if (picked) {
         setActive(picked)
         setStep(0)
+        setReplayStep(null)
         setSolved(false)
-        setTried(false)
+        setTerminalOutcome(null)
+        setWrongMoves(0)
         setStatus('')
+        attemptIdRef.current = createAttemptId()
+        attemptStartRef.current = Date.now()
+        movesUciRef.current = []
+        finalizedRef.current = false
       }
     })
     return () => {
       mounted = false
     }
-  }, [])
+  }, [initialTheme, reloadPool])
 
   useEffect(() => {
     if (!active) return
     try {
-      sessionStorage.setItem('gambit-active-puzzle:v1', active.id)
+      appStorage.setItem('gambit-active-puzzle:v1', active.id)
     } catch {
       // Ignore.
     }
   }, [active])
 
   const learnerState = useMemo(
-    () => ({ favorites, solved: solvedIds, failed: failedIds }),
-    [failedIds, favorites, solvedIds],
+    () => ({ favorites, solved: solvedIds, failed: failedIds, attempted: attemptedIds }),
+    [attemptedIds, failedIds, favorites, solvedIds],
   )
 
   const matchingPool = useMemo(() => filterPuzzles(pool, filters, learnerState), [filters, learnerState, pool])
@@ -263,6 +326,108 @@ export function Training({
     [draftFilters, learnerState, pool],
   )
   const activeFilterCount = countActiveFilters(filters)
+
+  const wantsLichess = !filters.sourceFilter || filters.sourceFilter === 'all' || filters.sourceFilter === 'lichess'
+  const targetBand = useMemo(() => resolveTargetRatingBand(rating, filters.rating), [filters.rating, rating])
+  const unattemptedRemoteInBand = useMemo(() => {
+    let count = 0
+    for (const p of matchingPool) {
+      if ((p.packIds?.length ?? 0) > 0 && !attemptedIds.has(p.id) && p.rating >= targetBand.min && p.rating <= targetBand.max) {
+        count += 1
+      }
+    }
+    return count
+  }, [attemptedIds, matchingPool, targetBand.max, targetBand.min])
+
+  useEffect(() => {
+    autoAbortRef.current?.abort()
+    autoAbortRef.current = null
+    autoAttemptedKeysRef.current.clear()
+    setAutoStreamState('idle')
+  }, [user?.id])
+
+  useEffect(() => {
+    return () => {
+      autoAbortRef.current?.abort()
+      autoAbortRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const publicBaseUrl = import.meta.env.VITE_DATASET_PUBLIC_BASE_URL as string | undefined
+    const apiBaseUrl = import.meta.env.VITE_DATASET_API_BASE_URL as string | undefined
+    if (catalogState === 'seed_loading') return
+    if (!wantsLichess) return
+    if (!user && !publicBaseUrl) return
+    if (unattemptedRemoteInBand >= 20) return
+    if (autoInFlightRef.current) return
+
+    const guardKey = `${user?.id ?? 'public'}:${Math.floor(targetBand.min / 200)}-${Math.floor(targetBand.max / 200)}:${filters.themeIds.join(',')}:${pool.length}`
+    if (autoAttemptedKeysRef.current.has(guardKey)) return
+    autoAttemptedKeysRef.current.add(guardKey)
+    autoInFlightRef.current = true
+
+    const controller = new AbortController()
+    autoAbortRef.current = controller
+    setAutoStreamState('syncing')
+    void ensureOnDemandShard({
+      targetRating: rating,
+      ratingFilter: filters.rating,
+      themeIds: filters.themeIds,
+      apiBaseUrl,
+      publicBaseUrl,
+      useSessionAuth: Boolean(user),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return
+        if (res.status === 'installed') {
+          const loaded = await reloadPool()
+          if (controller.signal.aborted) return
+          if (!activeRef.current && loaded.length > 0) {
+            const currentSets = deriveLearnerSetsFromProgress()
+            const nextList = filterPuzzles(loaded, filters, {
+              favorites: currentSets.favorites,
+              solved: currentSets.solved,
+              failed: currentSets.failed,
+              attempted: currentSets.attempted,
+            })
+            const picked = pickNextFromFiltered(nextList, rating, filters.rating, new Set(), currentSets.attempted)
+            if (picked) setActive(picked)
+          }
+        }
+        setAutoStreamState('ready')
+      })
+      .catch(() => {
+        if (controller.signal.aborted) {
+          autoAttemptedKeysRef.current.delete(guardKey)
+        } else {
+          setAutoStreamState('offline')
+        }
+      })
+      .finally(() => {
+        autoInFlightRef.current = false
+        if (autoAbortRef.current === controller) {
+          autoAbortRef.current = null
+        }
+      })
+  }, [
+    catalogState,
+    filters,
+    pool.length,
+    rating,
+    reloadPool,
+    targetBand.max,
+    targetBand.min,
+    unattemptedRemoteInBand,
+    user,
+    wantsLichess,
+  ])
+
+  const analytics = useMemo(() => {
+    void attemptVersion
+    return computePuzzleAnalytics(pool)
+  }, [attemptVersion, pool])
 
   const themeCounts = useMemo(() => {
     const map = new Map<string, number>()
@@ -281,7 +446,7 @@ export function Training({
       groups[themeGroupOf(th)].push(th)
     }
     return groups
-  }, [themeCounts, themeSearch, lang])
+  }, [themeCounts, themeLabel, themeSearch])
 
   const attempts = useMemo(() => {
     void attemptVersion
@@ -295,42 +460,55 @@ export function Training({
   const plan = useMemo(() => getTrainingPlan(attempts), [attempts])
   const streak = useMemo(() => getTrainingStreak(attempts), [attempts])
 
+  // Monotonic elapsed timer for active rated puzzle (freezes immediately when solved/revealed/skipped)
   useEffect(() => {
     if (mode !== 'rated' || solved || !active) return
-    const timer = window.setInterval(() => setSeconds((s) => s + 1), 1000)
+    const timer = window.setInterval(() => {
+      setSeconds(Math.max(0, Math.floor((Date.now() - attemptStartRef.current) / 1000)))
+    }, 500)
     return () => window.clearInterval(timer)
   }, [active, mode, solved])
 
+  // Monotonic deadline timer for Rush (survives Focus Mode toggles & background tab throttling)
   useEffect(() => {
     if (!rushActive || mode !== 'rush') return
     const timer = window.setInterval(() => {
-      setRushTime((left) => {
-        if (left <= 1) {
-          setRushActive(false)
-          return 0
-        }
-        return left - 1
-      })
-    }, 1000)
+      const deadline = rushDeadlineRef.current
+      if (!deadline) return
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+      setRushTime(left)
+      if (left <= 0) {
+        rushDeadlineRef.current = null
+        setRushActive(false)
+        setRushFinished(true)
+      }
+    }, 250)
     return () => window.clearInterval(timer)
   }, [mode, rushActive])
 
   useEffect(() => {
-    if (!rushActive && mode !== 'rated' && rushScore > 0) {
-      setRushHigh(saveRushHighScore(activeChallengeMode, rushScore))
-    }
-    if (!rushActive && mode !== 'rated' && rushFailed.length > 0) {
-      for (const failed of rushFailed) {
-        upsertMistake({ fen: failed.fen, bestMove: failed.line[0], source: 'puzzle', label: failed.title })
+    if (!rushActive && rushFinished && mode !== 'rated') {
+      if (rushScore > 0) setRushHigh(saveRushHighScore(activeChallengeMode, rushScore))
+      if (rushFailed.length > 0) {
+        for (const failed of rushFailed) {
+          upsertMistake({
+            fen: failed.fen,
+            bestMove: failed.line[0],
+            source: 'puzzle',
+            puzzleId: failed.id,
+            objective: failed.goal,
+            label: failed.title,
+          })
+        }
       }
-      setRushFailed([])
     }
-  }, [activeChallengeMode, mode, rushActive, rushFailed, rushScore])
+  }, [activeChallengeMode, mode, rushActive, rushFailed, rushFinished, rushScore])
 
+  const effectiveStep = replayStep !== null ? replayStep : step
   const currentPos = useMemo(() => {
     if (!active) return new Chess()
     const c = new Chess(active.fen)
-    for (let i = 0; i < step; i += 1) {
+    for (let i = 0; i < effectiveStep; i += 1) {
       try {
         c.move(active.line[i])
       } catch {
@@ -338,32 +516,72 @@ export function Training({
       }
     }
     return c
-  }, [active, step])
+  }, [active, effectiveStep])
 
-  const rushSorted = useMemo(() => [...pool].sort((a, b) => a.rating - b.rating), [pool])
-  const rushPuzzle = rushSorted[rushIdx % Math.max(1, rushSorted.length)] ?? pool[0]
+  const rushPuzzle = rushQueue[rushIdx] ?? null
+  const localizedCopy = useMemo(
+    () => (active ? localizePuzzleCopy(active, lang, prefs.hideTheme && !solved) : null),
+    [active, lang, prefs.hideTheme, solved],
+  )
+  const explanation = useMemo(
+    () => (active && solved ? buildPostPuzzleExplanation(active, lang) : null),
+    [active, lang, solved],
+  )
 
-  function loadNext(nextFilters: TrainingFilters = filters, baseSeen: Set<string> = seenIds) {
-    const nextSeen = new Set(baseSeen)
-    if (active) nextSeen.add(active.id)
-    const filtered = filterPuzzles(pool, nextFilters, learnerState)
-    const picked = pickNextFromFiltered(filtered, rating, nextFilters.rating, nextSeen)
+  function beginNewPuzzle(picked: PackPuzzle | null, nextSeen: Set<string>) {
+    cancelAutoNext()
     setSeenIds(nextSeen)
     setActive(picked)
     setStep(0)
+    setReplayStep(null)
     setSolved(false)
-    setTried(false)
+    setTerminalOutcome(null)
+    setWrongMoves(0)
     setRatingDelta(null)
     setHintLevel(0)
     setStatus('')
     setSeconds(0)
+    attemptIdRef.current = createAttemptId()
+    attemptStartRef.current = Date.now()
+    movesUciRef.current = []
+    finalizedRef.current = false
+  }
+
+  function loadNext(nextFilters: TrainingFilters = filters, baseSeen: Set<string> = seenIds, recordSkip = false) {
+    if (recordSkip && active && !solved && !finalizedRef.current) {
+      finalizedRef.current = true
+      finalizeAttempt({
+        attemptId: attemptIdRef.current,
+        puzzleId: active.id,
+        contentVersion: active.contentVersion,
+        sessionId: sessionIdRef.current,
+        mode: 'rated',
+        outcome: 'SKIPPED',
+        movesUci: movesUciRef.current,
+        wrongMoveCount: wrongMoves,
+        hintCount: hintLevel,
+        solutionRevealed: false,
+        startedAt: new Date(attemptStartRef.current).toISOString(),
+        activeDurationMs: Math.max(0, Date.now() - attemptStartRef.current),
+        puzzleRating: active.rating,
+        isProvisional: Boolean(active.provisional),
+        isRatedMode: true,
+      })
+      syncLearnerSets()
+      setAttemptVersion((v) => v + 1)
+    }
+
+    const nextSeen = new Set(baseSeen)
+    if (active) nextSeen.add(active.id)
+    const filtered = filterPuzzles(pool, nextFilters, learnerState)
+    const picked = pickNextFromFiltered(filtered, rating, nextFilters.rating, nextSeen, attemptedIds)
+    beginNewPuzzle(picked, nextSeen)
   }
 
   function applyFilterChanges(nextFilters: TrainingFilters) {
     setFilters(nextFilters)
-    // Apply to next puzzle cleanly without interrupting an in-progress attempt
     if (!userInteractedRef.current || solved || !active) {
-      loadNext(nextFilters, new Set())
+      loadNext(nextFilters, new Set(), false)
     } else {
       setStatus(
         lang === 'vi'
@@ -373,90 +591,195 @@ export function Training({
     }
   }
 
+  function outcomeLabel(outcome: AttemptOutcome): string {
+    if (lang === 'vi') {
+      switch (outcome) {
+        case 'SOLVED':
+          return 'Hoàn thành · Chính xác!'
+        case 'ASSISTED':
+          return 'Hoàn thành · Có hỗ trợ'
+        case 'REVEALED':
+          return 'Đã xem lời giải'
+        case 'SKIPPED':
+          return 'Đã bỏ qua'
+        case 'FAILED':
+          return 'Chưa đúng'
+        case 'ABANDONED':
+          return 'Đã dừng'
+      }
+    }
+    switch (outcome) {
+      case 'SOLVED':
+        return 'Completed · Solved!'
+      case 'ASSISTED':
+        return 'Completed · Assisted'
+      case 'REVEALED':
+        return 'Solution revealed'
+      case 'SKIPPED':
+        return 'Skipped'
+      case 'FAILED':
+        return 'Failed'
+      case 'ABANDONED':
+        return 'Abandoned'
+    }
+  }
+
   function handleMove(mv: MoveInput) {
-    if (!active || solved) return
+    if (!active || solved || replayStep !== null) return
     userInteractedRef.current = true
+    const uci = mv.from + mv.to + (mv.promotion ?? '')
+    movesUciRef.current = [...movesUciRef.current, uci]
+
     if (isCorrectMove(currentPos, active, mv, step)) {
       const nextStep = step + 2
       if (nextStep >= active.line.length) {
         const alreadySolved = solvedIds.has(active.id)
-        if (!tried && !alreadySolved) {
-          const prev = rating
-          const nextRating = updatePuzzleRating(true, active.rating)
-          setRating(nextRating)
-          setRatingDelta(nextRating - prev)
-          setSolvedIds(markPuzzleSolved(active.id))
-          try {
-            saveAttempt({ id: Math.random().toString(36).slice(2), puzzleId: active.id, solved: true, at: Date.now() })
-            setAttemptVersion((v) => v + 1)
-          } catch {
-            // Ignore quota errors.
+        const elapsedMs = Math.max(0, Date.now() - attemptStartRef.current)
+        let outcome: AttemptOutcome = 'SOLVED'
+        let delta = 0
+
+        if (!finalizedRef.current) {
+          finalizedRef.current = true
+          const res = finalizeAttempt({
+            attemptId: attemptIdRef.current,
+            puzzleId: active.id,
+            contentVersion: active.contentVersion,
+            sessionId: sessionIdRef.current,
+            mode: active.provisional || alreadySolved ? 'practice' : 'rated',
+            outcome: 'SOLVED',
+            movesUci: movesUciRef.current,
+            wrongMoveCount: wrongMoves,
+            hintCount: hintLevel,
+            solutionRevealed: false,
+            startedAt: new Date(attemptStartRef.current).toISOString(),
+            activeDurationMs: elapsedMs,
+            puzzleRating: active.rating,
+            isProvisional: Boolean(active.provisional),
+            isRatedMode: !alreadySolved && !active.provisional,
+          })
+          outcome = res.attempt.outcome ?? 'SOLVED'
+          delta = res.ratingDelta
+          if (res.ratingDelta !== 0) {
+            setRating(res.ratingAfter)
+            setRatingDelta(res.ratingDelta)
           }
+          syncLearnerSets()
+          setAttemptVersion((v) => v + 1)
         }
+
         setStep(Math.min(step + 1, active.line.length))
         setSolved(true)
-        setHintLevel(0)
+        setTerminalOutcome(outcome)
+        setSeconds(Math.floor(elapsedMs / 1000))
         setStatus(
           alreadySolved
             ? lang === 'vi'
               ? 'Đã giải trước đó (luyện tập, không cộng rating).'
               : 'Already solved (practice mode, rating unchanged).'
-            : t(lang, 'puzzleSolved'),
+            : active.provisional
+              ? lang === 'vi'
+                ? 'Chính xác! (Câu đố tạm tính — không tính rating.)'
+                : 'Solved! (Provisional puzzle — unrated.)'
+              : outcome === 'ASSISTED'
+                ? lang === 'vi'
+                  ? 'Đúng (có dùng gợi ý / thử lại — không tính giải độc lập).'
+                  : 'Solved (assisted — not counted as independent first solve).'
+                : `${t(lang, 'puzzleSolved')}${delta > 0 ? ` (+${delta})` : ''}`,
         )
         if (prefs.autoNext) {
-          window.setTimeout(() => loadNext(), 900)
+          cancelAutoNext()
+          autoNextTimerRef.current = window.setTimeout(() => {
+            autoNextTimerRef.current = null
+            loadNext()
+          }, 1200)
         }
       } else {
         setStep(nextStep)
         setStatus(t(lang, 'drillCorrect'))
       }
     } else {
-      if (!tried && !solvedIds.has(active.id)) {
-        const prev = rating
-        const nextRating = updatePuzzleRating(false, active.rating)
-        setRating(nextRating)
-        setRatingDelta(nextRating - prev)
-        setFailedIds(markPuzzleFailed(active.id))
-        upsertMistake({ fen: active.fen, bestMove: active.line[0], source: 'puzzle', label: active.title })
+      const nextWrong = wrongMoves + 1
+      setWrongMoves(nextWrong)
+      if (nextWrong === 1 && !solvedIds.has(active.id)) {
+        upsertMistake({
+          fen: active.fen,
+          bestMove: active.line[0],
+          source: 'puzzle',
+          puzzleId: active.id,
+          objective: active.goal,
+          label: active.title,
+        })
       }
-      setTried(true)
-      setStatus(t(lang, 'puzzleMissed'))
+      setStatus(
+        lang === 'vi'
+          ? 'Chưa đúng mục tiêu. Thử lại nhé (lượt này sẽ tính là có hỗ trợ).'
+          : 'That move misses the objective. Try again (will be logged as assisted).',
+      )
     }
   }
 
   function reveal() {
-    if (!active) return
+    if (!active || solved) return
+    cancelAutoNext()
     userInteractedRef.current = true
-    if (!tried && !solvedIds.has(active.id)) {
-      const prev = rating
-      const nextRating = updatePuzzleRating(false, active.rating)
-      setRating(nextRating)
-      setRatingDelta(nextRating - prev)
-      setFailedIds(markPuzzleFailed(active.id))
-      upsertMistake({ fen: active.fen, bestMove: active.line[0], source: 'puzzle', label: active.title })
+    const elapsedMs = Math.max(0, Date.now() - attemptStartRef.current)
+    if (!finalizedRef.current) {
+      finalizedRef.current = true
+      const res = finalizeAttempt({
+        attemptId: attemptIdRef.current,
+        puzzleId: active.id,
+        contentVersion: active.contentVersion,
+        sessionId: sessionIdRef.current,
+        mode: active.provisional ? 'practice' : 'rated',
+        outcome: 'REVEALED',
+        movesUci: movesUciRef.current,
+        wrongMoveCount: wrongMoves,
+        hintCount: hintLevel,
+        solutionRevealed: true,
+        startedAt: new Date(attemptStartRef.current).toISOString(),
+        activeDurationMs: elapsedMs,
+        puzzleRating: active.rating,
+        isProvisional: Boolean(active.provisional),
+        isRatedMode: !solvedIds.has(active.id) && !active.provisional,
+      })
+      if (res.ratingDelta !== 0) {
+        setRating(res.ratingAfter)
+        setRatingDelta(res.ratingDelta)
+      }
+      upsertMistake({
+        fen: active.fen,
+        bestMove: active.line[0],
+        source: 'puzzle',
+        puzzleId: active.id,
+        objective: active.goal,
+        label: active.title,
+      })
+      syncLearnerSets()
+      setAttemptVersion((v) => v + 1)
     }
-    setTried(true)
     setSolved(true)
+    setTerminalOutcome('REVEALED')
     setStep(active.line.length)
-    let sanLabel = ''
-    try {
-      const c = new Chess(active.fen)
-      const mv = c.move(active.line[0])
-      if (mv) sanLabel = `${mv.san} `
-    } catch {
-      // Fallback to coordinates only.
-    }
-    setStatus(`${sanLabel}(${active.line[0].from}→${active.line[0].to})`)
+    setReplayStep(active.line.length)
+    setSeconds(Math.floor(elapsedMs / 1000))
+    const exp = buildPostPuzzleExplanation(active, lang)
+    setStatus(exp.sanText || `${active.line[0].from}→${active.line[0].to}`)
   }
 
   function startChallenge(nextMode: 'rush' | 'survival' | 'streak', duration: 'rush3' | 'rush5' = rushDuration) {
+    // Exclude provisional uncalibrated generated puzzles from timed challenge records
+    const calibrated = pool.filter((p) => !p.provisional).sort((a, b) => a.rating - b.rating)
     setMode(nextMode)
     if (nextMode === 'rush') setRushDuration(duration)
+    setRushQueue(calibrated.length ? calibrated : [...pool].sort((a, b) => a.rating - b.rating))
     setRushScore(0)
     setRushStrikes(0)
     setRushIdx(0)
     setRushFailed([])
-    setRushTime(duration === 'rush3' ? 180 : 300)
+    setRushFinished(false)
+    const totalSec = duration === 'rush3' ? 180 : 300
+    setRushTime(totalSec)
+    rushDeadlineRef.current = nextMode === 'rush' ? Date.now() + totalSec * 1000 : null
     setRushActive(true)
   }
 
@@ -470,43 +793,27 @@ export function Training({
       const nextStrikes = rushStrikes + 1
       setRushStrikes(nextStrikes)
       if (mode === 'streak' || nextStrikes >= 3) {
+        rushDeadlineRef.current = null
         setRushActive(false)
+        setRushFinished(true)
         return
       }
     }
-    if (rushIdx + 1 >= rushSorted.length) {
+    if (rushIdx + 1 >= rushQueue.length) {
+      rushDeadlineRef.current = null
       setRushActive(false)
+      setRushFinished(true)
       return
     }
     setRushIdx((i) => i + 1)
   }
 
-  async function handleImport() {
-    try {
-      const trimmed = importText.trim()
-      const report = trimmed.startsWith('[')
-        ? parsePuzzleJsonWithReport(trimmed, 500)
-        : parseLichessCsvWithReport(trimmed, 500)
-      if (!report.valid.length) throw new Error('No valid puzzles found.')
-      await saveIndexedPuzzles(report.valid)
-      const [base, indexed] = await Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()])
-      const merged = new Map<string, PackPuzzle>()
-      for (const p of base) merged.set(p.id, p)
-      for (const p of indexed) merged.set(p.id, p)
-      setPool(Array.from(merged.values()).sort((a, b) => a.rating - b.rating))
-      const extra =
-        report.invalidCount > 0 || report.duplicateCount > 0
-          ? lang === 'vi'
-            ? ` (bỏ qua ${report.invalidCount} lỗi, ${report.duplicateCount} trùng)`
-            : ` (skipped ${report.invalidCount} invalid, ${report.duplicateCount} duplicate)`
-          : ''
-      setImportMsg(`${t(lang, 'importedPuzzlesMsg')} (+${report.valid.length})${extra}`)
-      setImportErr('')
-      setImportText('')
-    } catch (err) {
-      setImportMsg('')
-      setImportErr(err instanceof Error ? err.message : 'Import failed.')
-    }
+  function selectModeTab(next: PrimaryMode) {
+    cancelAutoNext()
+    setMode(next)
+    setRushActive(false)
+    setRushFinished(false)
+    rushDeadlineRef.current = null
   }
 
   const themeSummaryText =
@@ -528,6 +835,13 @@ export function Training({
       : t(lang, 'blackToMove')
     : ''
 
+  const protectedIds = useMemo(() => {
+    const set = new Set<string>(favorites)
+    for (const id of failedIds) set.add(id)
+    if (active) set.add(active.id)
+    return set
+  }, [active, failedIds, favorites])
+
   return (
     <div className="page-container">
       {/* Compact Header */}
@@ -547,6 +861,22 @@ export function Training({
               <span>·</span>
               <span>{t(lang, 'statStreak')} <strong className="mono">{streak}d</strong></span>
               <span>·</span>
+              <span className="subtle-text" style={{ fontSize: '0.75rem' }}>
+                {autoStreamState === 'syncing'
+                  ? lang === 'vi'
+                    ? 'Đang tự tải câu đố R2…'
+                    : 'Streaming R2 puzzles…'
+                  : catalogState === 'seed_loading'
+                    ? lang === 'vi'
+                      ? 'Đang tải kho…'
+                      : 'Loading catalog…'
+                    : catalogState === 'offline_seed'
+                      ? lang === 'vi'
+                        ? `Seed offline (${pool.length})`
+                        : `Offline seed (${pool.length})`
+                      : `${pool.length.toLocaleString()} ${lang === 'vi' ? 'câu sẵn sàng' : 'puzzles ready'}${user && autoStreamState === 'ready' ? ' · R2 auto' : ''}`}
+              </span>
+              <span>·</span>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -554,15 +884,9 @@ export function Training({
                 onClick={() => {
                   const daily = getDailyPuzzle(pool)
                   if (!daily) return
-                  setMode('rated')
-                  setActive(daily)
-                  setStep(0)
-                  setSolved(false)
-                  setTried(false)
-                  setRatingDelta(null)
-                  setHintLevel(0)
+                  selectModeTab('rated')
+                  beginNewPuzzle(daily, seenIds)
                   setStatus(lang === 'vi' ? 'Câu đố hôm nay' : 'Daily puzzle')
-                  setSeconds(0)
                 }}
               >
                 {lang === 'vi' ? 'Câu đố hôm nay' : 'Daily puzzle'}
@@ -572,21 +896,12 @@ export function Training({
         </div>
         <div className="header-actions">
           {!focusMode && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setLibraryOpen(true)}
-            >
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setLibraryOpen(true)}>
               {lang === 'vi' ? 'Kho câu đố' : 'Puzzle Library'}
             </button>
           )}
           {onToggleFocus && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              aria-pressed={focusMode}
-              onClick={onToggleFocus}
-            >
+            <button type="button" className="btn btn-secondary btn-sm" aria-pressed={focusMode} onClick={onToggleFocus}>
               {focusMode ? t(lang, 'exitFocus') : t(lang, 'focusMode')}
             </button>
           )}
@@ -595,16 +910,16 @@ export function Training({
 
       {/* 4 Primary Modes */}
       <div className="tab-bar" role="tablist" aria-label={lang === 'vi' ? 'Chế độ luyện tập' : 'Training mode'}>
-        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'rated'} onClick={() => { setMode('rated'); setRushActive(false) }}>
+        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'rated'} onClick={() => selectModeTab('rated')}>
           {t(lang, 'tabRated')}
         </button>
-        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'rush'} onClick={() => { setMode('rush'); setRushActive(false) }}>
+        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'rush'} onClick={() => selectModeTab('rush')}>
           Rush
         </button>
-        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'survival'} onClick={() => startChallenge('survival')}>
+        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'survival'} onClick={() => selectModeTab('survival')}>
           {t(lang, 'tabSurvival')}
         </button>
-        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'streak'} onClick={() => startChallenge('streak')}>
+        <button type="button" role="tab" className="tab-btn" aria-selected={mode === 'streak'} onClick={() => selectModeTab('streak')}>
           {lang === 'vi' ? 'Chuỗi thắng' : 'Streak'}
         </button>
       </div>
@@ -612,16 +927,39 @@ export function Training({
       {mode !== 'rated' ? (
         <div className="play-layout">
           <div className="board-column">
-            {rushPuzzle && (
+            {rushActive && rushPuzzle ? (
               <Board
-                key={`${mode}-${rushIdx}`}
+                key={`${mode}-${rushIdx}-${rushPuzzle.id}`}
                 position={new Chess(rushPuzzle.fen)}
                 orientation={new Chess(rushPuzzle.fen).turn()}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
-                interactive={rushActive}
+                interactive={true}
                 onMove={handleRushMove}
               />
+            ) : (
+              <div className="panel" style={{ minHeight: '320px', display: 'grid', placeItems: 'center', textAlign: 'center' }}>
+                <div className="panel-body">
+                  <strong>
+                    {rushFinished
+                      ? t(lang, 'rushOver')
+                      : mode === 'rush'
+                        ? `Rush (${rushDuration === 'rush3' ? '3m' : '5m'})`
+                        : mode === 'streak'
+                          ? lang === 'vi' ? 'Chuỗi thắng (1 lỗi dừng)' : 'Streak (1 strike)'
+                          : `${t(lang, 'tabSurvival')} (3 ${t(lang, 'rushStrikes')})`}
+                  </strong>
+                  <p className="muted-text" style={{ maxWidth: '32ch' }}>
+                    {rushFinished
+                      ? lang === 'vi'
+                        ? `Điểm: ${rushScore} · Lỗi: ${rushStrikes}. Bấm Bắt đầu để chơi lượt mới.`
+                        : `Score: ${rushScore} · Strikes: ${rushStrikes}. Press Start for a new run.`
+                      : lang === 'vi'
+                        ? 'Thế cờ, chủ đề và rating sẽ được ẩn cho đến khi bạn bấm Bắt đầu.'
+                        : 'Position, theme, and rating stay hidden until you press Start.'}
+                  </p>
+                </div>
+              </div>
             )}
           </div>
           <section className="panel">
@@ -630,9 +968,7 @@ export function Training({
                 {mode === 'rush'
                   ? `Rush (${rushDuration === 'rush3' ? '3m' : '5m'})`
                   : mode === 'streak'
-                    ? lang === 'vi'
-                      ? 'Chuỗi thắng'
-                      : 'Streak'
+                    ? lang === 'vi' ? 'Chuỗi thắng' : 'Streak'
                     : t(lang, 'tabSurvival')}
               </h2>
               <span className="subtle-text mono">{t(lang, 'rushBest')}: {rushHigh[activeChallengeMode]}</span>
@@ -640,20 +976,10 @@ export function Training({
             <div className="panel-body">
               {mode === 'rush' && !rushActive && (
                 <div className="chip-row" role="group" aria-label={lang === 'vi' ? 'Thời lượng Rush' : 'Rush duration'}>
-                  <button
-                    type="button"
-                    className="chip"
-                    aria-pressed={rushDuration === 'rush3'}
-                    onClick={() => setRushDuration('rush3')}
-                  >
+                  <button type="button" className="chip" aria-pressed={rushDuration === 'rush3'} onClick={() => setRushDuration('rush3')}>
                     3 {t(lang, 'minutesShort')} ({rushHigh.rush3})
                   </button>
-                  <button
-                    type="button"
-                    className="chip"
-                    aria-pressed={rushDuration === 'rush5'}
-                    onClick={() => setRushDuration('rush5')}
-                  >
+                  <button type="button" className="chip" aria-pressed={rushDuration === 'rush5'} onClick={() => setRushDuration('rush5')}>
                     5 {t(lang, 'minutesShort')} ({rushHigh.rush5})
                   </button>
                 </div>
@@ -672,10 +998,30 @@ export function Training({
                   {t(lang, 'rushStart')}
                 </button>
               )}
-              {rushPuzzle && (
-                <p className="muted-text">
-                  ~{rushPuzzle.rating} · {themeLabel(rushPuzzle.theme)}
+              {rushActive && rushPuzzle && (
+                <p className="muted-text" style={{ fontSize: '0.82rem' }}>
+                  {lang === 'vi' ? 'Tìm nước đi đúng nhanh nhất có thể.' : 'Find the winning move as fast as you can.'}
                 </p>
+              )}
+              {rushFinished && rushFailed.length > 0 && (
+                <div className="field">
+                  <span>{lang === 'vi' ? 'Câu đã làm sai (đã thêm vào SRS):' : 'Missed puzzles (added to SRS):'}</span>
+                  <div className="chip-row">
+                    {rushFailed.map((fp) => (
+                      <button
+                        key={fp.id}
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          selectModeTab('rated')
+                          beginNewPuzzle(fp, seenIds)
+                        }}
+                      >
+                        {localizePuzzleCopy(fp, lang).title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </section>
@@ -690,10 +1036,7 @@ export function Training({
                 style={{ width: 'auto', minHeight: '2.15rem', paddingBlock: '0.25rem', fontSize: '0.82rem' }}
                 aria-label={lang === 'vi' ? 'Độ khó' : 'Difficulty'}
                 value={difficultySelectValue(filters.rating)}
-                onChange={(e) => {
-                  const nextRating = ratingFromSelectValue(e.target.value)
-                  applyFilterChanges({ ...filters, rating: nextRating })
-                }}
+                onChange={(e) => applyFilterChanges({ ...filters, rating: ratingFromSelectValue(e.target.value) })}
               >
                 <option value="adaptive">{lang === 'vi' ? 'Độ khó: Tự động' : 'Difficulty: Adaptive'}</option>
                 <option value="rel:-400">{lang === 'vi' ? 'Rất dễ (-400)' : 'Very easy (-400)'}</option>
@@ -768,26 +1111,23 @@ export function Training({
                               <span className="mono">{list.length}</span>
                             </button>
                             {expanded &&
-                              list.map((th) => {
-                                const checked = themeDraft.includes(th)
-                                return (
-                                  <div className="theme-option-row" key={th}>
-                                    <label>
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() =>
-                                          setThemeDraft((prev) =>
-                                            prev.includes(th) ? prev.filter((x) => x !== th) : [...prev, th],
-                                          )
-                                        }
-                                      />
-                                      <span>{themeLabel(th)}</span>
-                                    </label>
-                                    <span className="mono subtle-text">{themeCounts.get(th) ?? 0}</span>
-                                  </div>
-                                )
-                              })}
+                              list.map((th) => (
+                                <div className="theme-option-row" key={th}>
+                                  <label>
+                                    <input
+                                      type="checkbox"
+                                      checked={themeDraft.includes(th)}
+                                      onChange={() =>
+                                        setThemeDraft((prev) =>
+                                          prev.includes(th) ? prev.filter((x) => x !== th) : [...prev, th],
+                                        )
+                                      }
+                                    />
+                                    <span>{themeLabel(th)}</span>
+                                  </label>
+                                  <span className="mono subtle-text">{themeCounts.get(th) ?? 0}</span>
+                                </div>
+                              ))}
                           </div>
                         )
                       })}
@@ -846,14 +1186,14 @@ export function Training({
             <div className="board-column">
               {active ? (
                 <Board
-                  key={`${active.id}-${step}`}
+                  key={`${active.id}-${effectiveStep}`}
                   position={currentPos}
                   orientation={new Chess(active.fen).turn()}
                   highlightedSquares={hintSquares}
                   arrows={hintArrows}
                   autoQueen={settings.autoQueen}
                   showCoordinates={settings.showCoordinates}
-                  interactive={!solved}
+                  interactive={!solved && replayStep === null}
                   onMove={handleMove}
                 />
               ) : (
@@ -864,63 +1204,139 @@ export function Training({
                         ? 'Không có câu đố nào khớp với bộ lọc hiện tại.'
                         : 'No puzzles match the current filters.'}
                     </p>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      style={{ alignSelf: 'start' }}
-                      onClick={() => applyFilterChanges(DEFAULT_TRAINING_FILTERS)}
-                    >
-                      {lang === 'vi' ? 'Đặt lại bộ lọc' : 'Reset filters'}
-                    </button>
+                    <div className="header-actions">
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => applyFilterChanges(DEFAULT_TRAINING_FILTERS)}>
+                        {lang === 'vi' ? 'Đặt lại bộ lọc' : 'Reset filters'}
+                      </button>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setLibraryOpen(true)}>
+                        {lang === 'vi' ? 'Mở Kho câu đố' : 'Open Data Center'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
             </div>
 
-            {active && (
+            {active && localizedCopy && (
               <section className="panel">
                 <div className="panel-head">
-                  <h2>{prefs.hideTheme && !solved ? (lang === 'vi' ? 'Câu đố chiến thuật' : 'Tactical puzzle') : active.title}</h2>
+                  <h2>{localizedCopy.title}</h2>
                   <div className="header-actions">
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       aria-pressed={favorites.has(active.id)}
                       aria-label={lang === 'vi' ? 'Đánh dấu yêu thích' : 'Toggle favorite'}
-                      title={lang === 'vi' ? 'Đánh dấu yêu thích' : 'Toggle favorite'}
-                      onClick={() => setFavorites(toggleFavoritePuzzle(active.id))}
+                      onClick={() => {
+                        setFavorites(toggleProgressFavorite(active.id).favorites)
+                        setAttemptVersion((v) => v + 1)
+                      }}
                     >
                       {favorites.has(active.id) ? '★' : '☆'}
                     </button>
-                    {(!prefs.hideRating || solved) && <span className="subtle-text mono">~{active.rating}</span>}
+                    {(!prefs.hideRating || solved) && (
+                      <span className="subtle-text mono">
+                        {active.provisional ? `Lv.${active.estimatedLevel ?? '?'}` : `~${active.rating}`}
+                      </span>
+                    )}
                     <span className="subtle-text mono">{seconds}s</span>
-                    {(!prefs.hideTheme || solved) && <span className="badge badge-draw">{themeLabel(active.theme)}</span>}
+                    {(!prefs.hideTheme || solved) && (
+                      <span className="badge badge-draw">{themeLabel(active.theme)}</span>
+                    )}
                   </div>
                 </div>
                 <div className="panel-body">
-                  <div className="subtle-text" style={{ fontWeight: 600 }}>{turnLabel}</div>
-                  <p className="muted-text">
-                    {prefs.hideTheme && !solved
-                      ? lang === 'vi'
-                        ? 'Tìm nước đi tốt nhất.'
-                        : 'Find the best move.'
-                      : (active.prompt ?? `${themeLabel(active.theme)} · ${active.line.length > 1 ? 'Multi-move' : '1 move'}`)}
-                  </p>
+                  {active.provisional && (
+                    <span className="badge badge-active" style={{ alignSelf: 'start' }}>
+                      {lang === 'vi' ? 'Tạm tính · Không tính rating' : 'Provisional · Unrated'}
+                    </span>
+                  )}
+
+                  {solved && terminalOutcome ? (
+                    <div className={terminalOutcome === 'SOLVED' ? 'status-ok' : 'status-alert'} role="status" style={{ fontWeight: 700 }}>
+                      {outcomeLabel(terminalOutcome)}
+                    </div>
+                  ) : (
+                    <div className="subtle-text" style={{ fontWeight: 600 }}>{turnLabel}</div>
+                  )}
+
+                  <p className="muted-text">{localizedCopy.prompt}</p>
+
                   {hintLevel >= 1 && !solved && (
                     <p className="subtle-text">
                       <strong>{lang === 'vi' ? 'Gợi ý' : 'Hint'} ({hintLevel}/3):</strong>{' '}
                       {hintLevel === 1
                         ? `${lang === 'vi' ? 'Chủ đề' : 'Concept'}: ${themeLabel(active.theme)}`
                         : hintLevel === 2
-                          ? lang === 'vi'
-                            ? 'Chú ý quân được tô sáng trên bàn cờ.'
-                            : 'Look at the highlighted piece on the board.'
-                          : lang === 'vi'
-                            ? 'Theo dõi mũi tên gợi ý trên bàn cờ.'
-                            : 'Follow the hint arrow on the board.'}
+                          ? lang === 'vi' ? 'Chú ý quân được tô sáng trên bàn cờ.' : 'Look at the highlighted piece on the board.'
+                          : lang === 'vi' ? 'Theo dõi mũi tên gợi ý trên bàn cờ.' : 'Follow the hint arrow on the board.'}
                     </p>
                   )}
-                  {status && <p className={solved ? 'status-ok' : 'status-alert'} role="status">{status}</p>}
+
+                  {status && !solved && <p className="status-alert" role="status">{status}</p>}
+
+                  {solved && explanation && (
+                    <div className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                      <div>
+                        <strong>{explanation.sanText}</strong> — {explanation.summary}
+                      </div>
+                      <div className="subtle-text" style={{ fontSize: '0.82rem' }}>{explanation.tacticalNote}</div>
+                      <div className="header-actions" style={{ flexWrap: 'wrap', marginTop: '0.2rem' }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            cancelAutoNext()
+                            setReplayStep(0)
+                          }}
+                        >
+                          ⏮ {lang === 'vi' ? 'Xem lại' : 'Replay'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={effectiveStep <= 0}
+                          onClick={() => {
+                            cancelAutoNext()
+                            setReplayStep((s) => Math.max(0, (s ?? step) - 1))
+                          }}
+                        >
+                          ◀
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={effectiveStep >= active.line.length}
+                          onClick={() => {
+                            cancelAutoNext()
+                            setReplayStep((s) => Math.min(active.line.length, (s ?? step) + 1))
+                          }}
+                        >
+                          ▶
+                        </button>
+                        {onAnalyzeFen && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              cancelAutoNext()
+                              onAnalyzeFen(active.fen)
+                            }}
+                          >
+                            {lang === 'vi' ? 'Phân tích thế cờ' : 'Analyze'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => applyFilterChanges({ ...filters, themeIds: [active.theme] })}
+                        >
+                          {lang === 'vi' ? 'Chủ đề tương tự' : 'Similar theme'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="progress-track">
                     <div className="progress-fill" style={{ width: `${Math.min(100, (plan.solvedToday / dailyGoal) * 100)}%` }} />
                   </div>
@@ -950,7 +1366,7 @@ export function Training({
                         type="button"
                         className="btn btn-ghost btn-sm"
                         style={{ marginInlineStart: 'auto' }}
-                        onClick={() => loadNext()}
+                        onClick={() => loadNext(filters, seenIds, true)}
                       >
                         {t(lang, 'skipPuzzle')}
                       </button>
@@ -975,16 +1391,45 @@ export function Training({
           >
             <div className="drawer-head">
               <h2>{lang === 'vi' ? 'Bộ lọc nâng cao' : 'Advanced filters'}</h2>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label={lang === 'vi' ? 'Đóng' : 'Close'}
-                onClick={() => setDrawerOpen(false)}
-              >
+              <button type="button" className="btn btn-ghost btn-icon" aria-label={lang === 'vi' ? 'Đóng' : 'Close'} onClick={() => setDrawerOpen(false)}>
                 <IconX size={16} />
               </button>
             </div>
             <div className="drawer-body">
+              <div className="field">
+                <span>{lang === 'vi' ? 'Chế độ nhanh' : 'Quick presets'}</span>
+                <div className="chip-row">
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => setDraftFilters((d) => ({ ...d, status: 'unseen' }))}
+                  >
+                    {lang === 'vi' ? 'Chưa từng gặp' : 'Unseen only'}
+                  </button>
+                  <button
+                    type="button"
+                    className="chip"
+                    disabled={!analytics.weakThemes.length}
+                    onClick={() =>
+                      setDraftFilters((d) => ({
+                        ...d,
+                        themeIds: analytics.weakThemes.slice(0, 2).map((w) => w.theme),
+                        themeMatch: 'any',
+                      }))
+                    }
+                  >
+                    {lang === 'vi' ? 'Điểm yếu' : 'Weak themes'} ({analytics.weakThemes.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => setDraftFilters((d) => ({ ...d, status: 'favorite' }))}
+                  >
+                    {lang === 'vi' ? 'Yêu thích' : 'Favorites'}
+                  </button>
+                </div>
+              </div>
+
               <div className="field">
                 <span>{lang === 'vi' ? 'Trạng thái' : 'Status'}</span>
                 <select
@@ -993,10 +1438,26 @@ export function Training({
                   onChange={(e) => setDraftFilters((d) => ({ ...d, status: e.target.value as AttemptStatus }))}
                 >
                   <option value="all">{lang === 'vi' ? 'Tất cả' : 'All'}</option>
-                  <option value="unsolved">{lang === 'vi' ? 'Chưa giải' : 'Unsolved'}</option>
+                  <option value="unseen">{lang === 'vi' ? 'Chưa từng gặp (Unseen)' : 'Unseen (never attempted)'}</option>
+                  <option value="unsolved">{lang === 'vi' ? 'Chưa giải độc lập' : 'Unsolved independently'}</option>
                   <option value="incorrect">{lang === 'vi' ? 'Đã làm sai' : 'Incorrect'} ({failedIds.size})</option>
                   <option value="favorite">{lang === 'vi' ? 'Yêu thích' : 'Favorites'} ({favorites.size})</option>
-                  <option value="completed">{lang === 'vi' ? 'Đã giải' : 'Completed'} ({solvedIds.size})</option>
+                  <option value="completed">{lang === 'vi' ? 'Đã giải độc lập' : 'Solved independently'} ({solvedIds.size})</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <span>{lang === 'vi' ? 'Nguồn câu đố' : 'Source'}</span>
+                <select
+                  className="select"
+                  value={draftFilters.sourceFilter ?? 'all'}
+                  onChange={(e) => setDraftFilters((d) => ({ ...d, sourceFilter: e.target.value as SourceFilter }))}
+                >
+                  <option value="all">{lang === 'vi' ? 'Tất cả nguồn' : 'All sources'}</option>
+                  <option value="curated">{lang === 'vi' ? 'Gói chuẩn (Curated)' : 'Curated'}</option>
+                  <option value="lichess">Lichess</option>
+                  <option value="generated">{lang === 'vi' ? 'Tự tạo (Tạm tính)' : 'Generated (Provisional)'}</option>
+                  <option value="personal">{lang === 'vi' ? 'Cá nhân (từ ván đấu)' : 'Personal'}</option>
                 </select>
               </div>
 
@@ -1069,39 +1530,69 @@ export function Training({
               </div>
 
               <div className="field" style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem' }}>
+                <span>{lang === 'vi' ? 'Lưu preset cá nhân' : 'Saved presets'}</span>
+                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <input
+                    className="input"
+                    placeholder={lang === 'vi' ? 'Tên preset…' : 'Preset name…'}
+                    value={presetName}
+                    onChange={(e) => setPresetName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!presetName.trim()}
+                    onClick={() => {
+                      setPresets(saveTrainingPreset(presetName, draftFilters))
+                      setPresetName('')
+                    }}
+                  >
+                    {lang === 'vi' ? 'Lưu' : 'Save'}
+                  </button>
+                </div>
+                {presets.length > 0 && (
+                  <div className="chip-row" style={{ marginTop: '0.35rem' }}>
+                    {presets.map((pr) => (
+                      <span key={pr.id} className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                        <button
+                          type="button"
+                          style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
+                          onClick={() => setDraftFilters(pr.filters)}
+                        >
+                          {pr.name}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={lang === 'vi' ? 'Xóa preset' : 'Delete preset'}
+                          style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
+                          onClick={() => setPresets(deleteTrainingPreset(pr.id))}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="field" style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem' }}>
                 <span>{lang === 'vi' ? 'Tùy chọn luyện tập (không ảnh hưởng bộ lọc)' : 'Training preferences (do not affect count)'}</span>
                 <label className="toggle-row">
                   <span>{lang === 'vi' ? 'Ẩn chủ đề & tiêu đề (chống spoil)' : 'Hide theme & title (no spoiler)'}</span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.hideTheme}
-                    onChange={(e) => setPrefs((p) => ({ ...p, hideTheme: e.target.checked }))}
-                  />
+                  <input type="checkbox" checked={prefs.hideTheme} onChange={(e) => setPrefs((p) => ({ ...p, hideTheme: e.target.checked }))} />
                 </label>
                 <label className="toggle-row">
                   <span>{lang === 'vi' ? 'Ẩn rating câu đố' : 'Hide puzzle rating'}</span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.hideRating}
-                    onChange={(e) => setPrefs((p) => ({ ...p, hideRating: e.target.checked }))}
-                  />
+                  <input type="checkbox" checked={prefs.hideRating} onChange={(e) => setPrefs((p) => ({ ...p, hideRating: e.target.checked }))} />
                 </label>
                 <label className="toggle-row">
                   <span>{lang === 'vi' ? 'Tự động sang câu tiếp khi giải đúng' : 'Auto-advance on solve'}</span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.autoNext}
-                    onChange={(e) => setPrefs((p) => ({ ...p, autoNext: e.target.checked }))}
-                  />
+                  <input type="checkbox" checked={prefs.autoNext} onChange={(e) => setPrefs((p) => ({ ...p, autoNext: e.target.checked }))} />
                 </label>
               </div>
             </div>
             <div className="drawer-foot">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setDraftFilters(DEFAULT_TRAINING_FILTERS)}
-              >
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDraftFilters(DEFAULT_TRAINING_FILTERS)}>
                 {lang === 'vi' ? 'Đặt lại' : 'Reset'}
               </button>
               <div className="header-actions">
@@ -1125,84 +1616,26 @@ export function Training({
         </div>
       )}
 
-      {/* Puzzle Library & Import Modal */}
-      {libraryOpen && (
-        <div className="modal-backdrop" onClick={() => setLibraryOpen(false)}>
-          <div
-            className="panel modal-card"
-            role="dialog"
-            aria-modal="true"
-            aria-label={lang === 'vi' ? 'Kho câu đố' : 'Puzzle Library'}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="panel-head">
-              <h2>{lang === 'vi' ? 'Kho câu đố & Dữ liệu' : 'Puzzle Library & Data'}</h2>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label={lang === 'vi' ? 'Đóng' : 'Close'}
-                onClick={() => setLibraryOpen(false)}
-              >
-                <IconX size={16} />
-              </button>
-            </div>
-            <div className="panel-body">
-              <div className="subtle-text">
-                {lang === 'vi'
-                  ? `Đang có ${pool.length} câu đố khả dụng trên máy (đã giải: ${solvedIds.size} · yêu thích: ${favorites.size} · đã sai: ${failedIds.size}).`
-                  : `${pool.length} puzzles available on device (solved: ${solvedIds.size} · favorites: ${favorites.size} · failed: ${failedIds.size}).`}
-              </div>
-              <label className="field">
-                <span>{t(lang, 'importPuzzlePack')}</span>
-                <textarea
-                  className="textarea mono"
-                  rows={5}
-                  placeholder="PuzzleId,FEN,Moves,Rating,... or JSON array"
-                  value={importText}
-                  onChange={(e) => setImportText(e.target.value)}
-                />
-              </label>
-              {importErr && <p className="status-alert">{importErr}</p>}
-              {importMsg && <p className="status-ok">{importMsg}</p>}
-              <div className="header-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={!importText.trim()}
-                  onClick={() => void handleImport()}
-                >
-                  {t(lang, 'importPgnBtn')}
-                </button>
-                {confirmClear ? (
-                  <div className="header-actions">
-                    <span className="subtle-text" style={{ fontSize: '0.75rem' }}>
-                      {lang === 'vi' ? 'Chỉ xóa câu đã nhập (giữ lịch sử)?' : 'Clear imported only (keep history)?'}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => {
-                        void clearIndexedPuzzles().then(() => loadOfflinePuzzlePack().then(setPool))
-                        setConfirmClear(false)
-                      }}
-                    >
-                      {lang === 'vi' ? 'Xác nhận xóa' : 'Confirm'}
-                    </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmClear(false)}>
-                      {t(lang, 'cancel')}
-                    </button>
-                  </div>
-                ) : (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmClear(true)}>
-                    <IconTrash size={14} />
-                    {t(lang, 'clearCustomPuzzles')}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Tabbed Data Center Modal */}
+      <PuzzleDataCenter
+        open={libraryOpen}
+        lang={lang}
+        pool={pool}
+        user={user}
+        onOpenAuth={onOpenAuth}
+        solvedCount={solvedIds.size}
+        attemptedCount={attemptedIds.size}
+        masteredCount={masteredIds.size}
+        favoriteCount={favorites.size}
+        failedCount={failedIds.size}
+        protectedIds={protectedIds}
+        onClose={() => setLibraryOpen(false)}
+        onReloadPool={async () => {
+          await reloadPool()
+          syncLearnerSets()
+          setAttemptVersion((v) => v + 1)
+        }}
+      />
     </div>
   )
 }

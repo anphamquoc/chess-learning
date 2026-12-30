@@ -1,3 +1,4 @@
+import type { AuthUser } from './authClient'
 import type { GameRecord } from './chess'
 import { GameData } from './GameData'
 import { t } from './i18n'
@@ -13,11 +14,13 @@ const boardSwatches: Array<{ id: BoardTheme; label: string; light: string; dark:
 
 interface SettingsProps {
   settings: AppSettings
+  user?: AuthUser | null
+  onOpenAuth?: () => void
   onChange: (next: AppSettings) => void
   onUpdateGames: (records: GameRecord[]) => void
 }
 
-export function Settings({ settings, onChange, onUpdateGames }: SettingsProps) {
+export function Settings({ settings, user = null, onOpenAuth, onChange, onUpdateGames }: SettingsProps) {
   const lang = settings.language
 
   function patch(partial: Partial<AppSettings>) {
@@ -160,7 +163,7 @@ export function Settings({ settings, onChange, onUpdateGames }: SettingsProps) {
         </section>
       </div>
 
-      <GameData embedded language={lang} onUpdate={onUpdateGames} />
+      <GameData embedded language={lang} user={user} onOpenAuth={onOpenAuth} onUpdate={onUpdateGames} />
     </div>
   )
 }

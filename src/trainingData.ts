@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js'
 import type { MoveInput } from './chess'
+import { appStorage } from './remoteStorage'
 
 export type Theme =
   | 'Back rank'
@@ -197,7 +198,7 @@ function isAttempt(value: unknown): value is Attempt {
   )
 }
 
-export function loadAttempts(storage: Storage = localStorage): Attempt[] {
+export function loadAttempts(storage: Storage = appStorage): Attempt[] {
   const attempts: Attempt[] = []
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index)
@@ -214,7 +215,7 @@ export function loadAttempts(storage: Storage = localStorage): Attempt[] {
   return attempts.sort((first, second) => second.at - first.at)
 }
 
-export function saveAttempt(attempt: Attempt, storage: Storage = localStorage) {
+export function saveAttempt(attempt: Attempt, storage: Storage = appStorage) {
   // A key per attempt prevents other open tabs from overwriting the attempt list.
   storage.setItem(attemptPrefix + attempt.id, JSON.stringify(attempt))
 }
@@ -255,7 +256,7 @@ export function getTrainingPlan(attempts: readonly Attempt[], now = Date.now()) 
 
 const RATING_KEY = 'gambit-puzzle-rating:v1'
 
-export function loadPuzzleRating(storage: Storage = localStorage): number {
+export function loadPuzzleRating(storage: Storage = appStorage): number {
   try {
     const raw = storage.getItem(RATING_KEY)
     const parsed = raw ? Number(raw) : NaN
@@ -268,7 +269,7 @@ export function loadPuzzleRating(storage: Storage = localStorage): number {
 export function updatePuzzleRating(
   solved: boolean,
   puzzleRating = 1200,
-  storage: Storage = localStorage,
+  storage: Storage = appStorage,
 ): number {
   const current = loadPuzzleRating(storage)
   const expected = 1 / (1 + 10 ** ((puzzleRating - current) / 400))
@@ -360,7 +361,7 @@ export const multiMovePuzzles: readonly MultiMovePuzzle[] = [
 export type RushMode = 'rush3' | 'rush5' | 'survival' | 'streak'
 const RUSH_BEST_KEY = 'gambit-rush-best:v1'
 
-export function loadRushHighScores(storage: Storage = localStorage): Record<RushMode, number> {
+export function loadRushHighScores(storage: Storage = appStorage): Record<RushMode, number> {
   try {
     const raw = storage.getItem(RUSH_BEST_KEY)
     if (!raw) return { rush3: 0, rush5: 0, survival: 0, streak: 0 }
@@ -379,7 +380,7 @@ export function loadRushHighScores(storage: Storage = localStorage): Record<Rush
 export function saveRushHighScore(
   mode: RushMode,
   score: number,
-  storage: Storage = localStorage,
+  storage: Storage = appStorage,
 ): Record<RushMode, number> {
   const current = loadRushHighScores(storage)
   if (score > current[mode]) {

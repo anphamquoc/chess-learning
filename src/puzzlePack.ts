@@ -2,6 +2,9 @@ import { Chess } from 'chess.js'
 import { fromUci } from './chess'
 import type { MoveInput } from './chess'
 import { puzzles } from './trainingData'
+import { appStorage } from './remoteStorage'
+
+export type PuzzleSourceType = 'curated' | 'lichess' | 'generated' | 'personal' | 'userImport'
 
 export interface PackPuzzle {
   id: string
@@ -9,7 +12,26 @@ export interface PackPuzzle {
   theme: string
   themes?: string[]
   openingTags?: string[]
-  source?: 'curated' | 'lichess' | 'personal'
+  source?: PuzzleSourceType
+  sourceId?: string
+  contentVersion?: string
+  schemaVersion?: number
+  setupFen?: string
+  setupMoveUci?: string
+  canonicalHash?: string
+  validatorVersion?: string
+  validationStatus?: 'verified' | 'candidate' | 'quarantined'
+  estimatedLevel?: number
+  provisional?: boolean
+  packIds?: string[]
+  provenance?: {
+    sourceUrl?: string
+    license?: string
+    generatorVersion?: string
+    generatorSeed?: string | number
+    sourceGameId?: string
+    sourcePly?: number
+  }
   fen: string
   line: MoveInput[]
   rating: number
@@ -85,7 +107,7 @@ function validatePackPuzzle(
   }
 }
 
-export function loadCustomPuzzles(storage: Storage = localStorage): PackPuzzle[] {
+export function loadCustomPuzzles(storage: Storage = appStorage): PackPuzzle[] {
   try {
     const raw = storage.getItem(CUSTOM_KEY)
     if (!raw) return []
@@ -111,7 +133,7 @@ export function loadCustomPuzzles(storage: Storage = localStorage): PackPuzzle[]
   }
 }
 
-export function saveCustomPuzzles(items: PackPuzzle[], storage: Storage = localStorage): void {
+export function saveCustomPuzzles(items: PackPuzzle[], storage: Storage = appStorage): void {
   const compact: RawPackItem[] = items.slice(0, 1000).map((p) => ({
     id: p.id,
     title: p.title,
@@ -125,7 +147,7 @@ export function saveCustomPuzzles(items: PackPuzzle[], storage: Storage = localS
   storage.setItem(CUSTOM_KEY, JSON.stringify(compact))
 }
 
-export function clearCustomPuzzles(storage: Storage = localStorage): void {
+export function clearCustomPuzzles(storage: Storage = appStorage): void {
   try {
     storage.removeItem(CUSTOM_KEY)
   } catch {

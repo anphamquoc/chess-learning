@@ -1,4 +1,5 @@
 import type { MoveInput } from './chess'
+import { appStorage } from './remoteStorage'
 
 export type LessonLevel = 'beginner' | 'intermediate' | 'advanced'
 export type LessonTopic = 'opening' | 'tactics' | 'checkmate' | 'strategy' | 'endgame'
@@ -828,7 +829,7 @@ export const chessLessons: readonly ChessLesson[] = [
 
 const DONE_KEY = 'gambit-lessons:v1:done'
 
-export function loadCompletedLessons(storage: Storage = localStorage): Set<string> {
+export function loadCompletedLessons(storage: Storage = appStorage): Set<string> {
   try {
     const raw = storage.getItem(DONE_KEY)
     if (!raw) return new Set()
@@ -839,7 +840,7 @@ export function loadCompletedLessons(storage: Storage = localStorage): Set<strin
   }
 }
 
-export function markLessonCompleted(id: string, storage: Storage = localStorage): Set<string> {
+export function markLessonCompleted(id: string, storage: Storage = appStorage): Set<string> {
   const next = loadCompletedLessons(storage)
   next.add(id)
   try {
