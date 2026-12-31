@@ -48,6 +48,30 @@ function formatBytes(bytes: number | null | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+function localizePackState(state: string, lang: Language): string {
+  const viMap: Record<string, string> = {
+    READY: 'Sẵn sàng',
+    PARTIAL: 'Tải dở',
+    FAILED: 'Lỗi tải',
+    DOWNLOADING: 'Đang tải',
+    VERIFYING: 'Đang kiểm tra SHA-256',
+    IMPORTING: 'Đang lưu bộ nhớ đệm',
+    CANCELLED: 'Đã hủy',
+    QUEUED: 'Đang chờ',
+  }
+  const enMap: Record<string, string> = {
+    READY: 'Ready',
+    PARTIAL: 'Partial',
+    FAILED: 'Failed',
+    DOWNLOADING: 'Downloading',
+    VERIFYING: 'Verifying SHA-256',
+    IMPORTING: 'Saving to cache',
+    CANCELLED: 'Cancelled',
+    QUEUED: 'Queued',
+  }
+  return (lang === 'vi' ? viMap[state] : enMap[state]) ?? state
+}
+
 interface PuzzleDataCenterProps {
   open: boolean
   lang: Language
@@ -483,8 +507,9 @@ export function PuzzleDataCenter({
                       <div>
                         <strong>{pack.name}</strong>
                         <div className="subtle-text mono" style={{ fontSize: '0.75rem' }}>
-                          {pack.state} · {pack.installedShardIds.length}/{pack.expectedShardIds.length} shards ·{' '}
-                          {formatBytes(pack.compressedBytes)} gz / {formatBytes(pack.decodedBytes)} raw
+                          {localizePackState(pack.state, lang)} · {pack.installedShardIds.length}/{pack.expectedShardIds.length} shards ·{' '}
+                          {formatBytes(pack.compressedBytes)} {lang === 'vi' ? 'tải về' : 'download'} / {formatBytes(pack.decodedBytes)}{' '}
+                          {lang === 'vi' ? 'bộ nhớ đệm' : 'cache'}
                         </div>
                       </div>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleRemovePack(pack.id)}>
@@ -528,7 +553,11 @@ export function PuzzleDataCenter({
                 <div className="field" style={{ gap: '0.35rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem' }}>
                     <span className="mono">
-                      {installProgress.state}: {installProgress.completedShards}/{installProgress.totalShards} shards ({formatBytes(installProgress.bytesDownloaded)})
+                      {localizePackState(installProgress.state, lang)}:{' '}
+                      {lang === 'vi'
+                        ? `đã lưu ${installProgress.completedShards}/${installProgress.totalShards} mảnh`
+                        : `${installProgress.completedShards}/${installProgress.totalShards} shards saved`}{' '}
+                      · {formatBytes(installProgress.bytesDownloaded)}
                     </span>
                     <button
                       type="button"
@@ -582,8 +611,14 @@ export function PuzzleDataCenter({
                         <div>
                           <strong>{pack.label}</strong>
                           <div className="subtle-text mono" style={{ fontSize: '0.75rem' }}>
-                            {pack.uniqueCount.toLocaleString()} puzzles · {formatBytes(pack.compressedBytes)} gz / {formatBytes(pack.decodedBytes)} raw
-                            {installed ? ` · ${installed.state}` : ''}
+                            {pack.uniqueCount.toLocaleString()} {lang === 'vi' ? 'câu đố' : 'puzzles'} · {formatBytes(pack.compressedBytes)}{' '}
+                            {lang === 'vi' ? 'tải về' : 'download'} / {formatBytes(pack.decodedBytes)}{' '}
+                            {lang === 'vi' ? 'bộ nhớ đệm' : 'cache'}
+                            {busyPackId === pack.id
+                              ? lang === 'vi' ? ' · Đang tải lại…' : ' · Retrying…'
+                              : installed
+                                ? ` · ${localizePackState(installed.state, lang)}`
+                                : ''}
                           </div>
                         </div>
                         <button
@@ -619,7 +654,12 @@ export function PuzzleDataCenter({
                       <div key={j.jobId} className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', padding: '0.5rem 0.65rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                           <span className="mono" style={{ fontSize: '0.75rem' }}>
-                            <strong>{j.packId}</strong> ({j.state}) — {j.completedShardIds.length} done / {j.failedShardIds.length} failed
+                            <strong>{j.packId}</strong> (
+                            {busyPackId === j.packId
+                              ? lang === 'vi' ? 'Đang tải lại…' : 'Retrying…'
+                              : localizePackState(j.state, lang)}
+                            ) — {j.completedShardIds.length} {lang === 'vi' ? 'xong' : 'done'} / {j.failedShardIds.length}{' '}
+                            {lang === 'vi' ? 'lỗi' : 'failed'}
                           </span>
                           {canRetry && (
                             <button

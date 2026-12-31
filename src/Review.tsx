@@ -6,7 +6,7 @@ import type { BoardArrow, SquareBadge } from './Board'
 import { Coach } from './Coach'
 import { buildPosition, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput, Square } from './chess'
-import { createEngine } from './engine'
+import { createEngine, localizeEngineError } from './engine'
 import type { EngineLine, EngineResult } from './engine'
 import { t } from './i18n'
 import { IconChevronLeft, IconChevronRight, IconFlip, IconPlay, IconRefresh, IconSparkles, IconUndo, IconX } from './Icons'
@@ -308,7 +308,8 @@ export function Review({
         setResults((previous) => ({ ...previous, [ply]: { before, after } }))
       }
     } catch (problem) {
-      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+      if (problem instanceof DOMException && problem.name === 'AbortError') return
+      if (request === generation.current) setError(localizeEngineError(problem, lang))
     } finally {
       if (request === generation.current) setBusyPly(null)
     }
@@ -328,7 +329,8 @@ export function Review({
       })
       if (request === generation.current) setSandboxResult(res)
     } catch (problem) {
-      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+      if (problem instanceof DOMException && problem.name === 'AbortError') return
+      if (request === generation.current) setError(localizeEngineError(problem, lang))
     } finally {
       if (request === generation.current) setSandboxBusy(false)
     }
@@ -375,7 +377,8 @@ export function Review({
       }
       if (request === generation.current) setResults((prev) => ({ ...prev, ...batch }))
     } catch (problem) {
-      if (request === generation.current) setError(problem instanceof Error ? problem.message : 'Analysis unavailable.')
+      if (problem instanceof DOMException && problem.name === 'AbortError') return
+      if (request === generation.current) setError(localizeEngineError(problem, lang))
     } finally {
       if (request === generation.current) setFullProgress(null)
     }
@@ -720,7 +723,19 @@ export function Review({
           </div>
 
           <div className="panel-body">
-            {error && <p className="status-alert" role="alert">{error}</p>}
+            {error && (
+              <div className="status-alert" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span>{error}</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={mode === 'review' ? busyPly !== null || fullProgress !== null : sandboxBusy}
+                  onClick={() => void (mode === 'review' ? analyzeSingle() : analyzeSandbox())}
+                >
+                  {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                </button>
+              </div>
+            )}
 
             {mode === 'sandbox' && (
               <>

@@ -1,7 +1,66 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
+
+const require = createRequire(import.meta.url)
+const engineVersion = '19.0.2'
+const engineFileStem = 'stockfish-19-lite-single'
+
+function ensureEngineAssetsIn(targetDir: string) {
+  const packageManifest = require.resolve('stockfish/package.json')
+  const packageRoot = dirname(packageManifest)
+  const files: Array<[string, string]> = [
+    [join(packageRoot, 'bin', `${engineFileStem}.js`), `${engineFileStem}.js`],
+    [join(packageRoot, 'bin', `${engineFileStem}.wasm`), `${engineFileStem}.wasm`],
+    [join(packageRoot, 'Copying.txt'), 'Copying.txt'],
+  ]
+  mkdirSync(targetDir, { recursive: true })
+  for (const [src, name] of files) {
+    copyFileSync(src, join(targetDir, name))
+  }
+  writeFileSync(
+    join(targetDir, 'SOURCE.txt'),
+    [
+      `Stockfish.js ${engineVersion}, lite single-threaded WebAssembly build.`,
+      'Copyright the Stockfish developers and contributors to the Stockfish.js port.',
+      'Redistributed without changes under GNU GPL version 3. See Copying.txt.',
+      '',
+      'Corresponding source and build scripts:',
+      `https://github.com/nmrugg/stockfish.js/tree/v${engineVersion}`,
+      '',
+      'Tagged release and published engine files:',
+      `https://github.com/nmrugg/stockfish.js/releases/tag/v${engineVersion}`,
+      '',
+    ].join('\n'),
+  )
+}
+
+function copyEnginePlugin(): Plugin {
+  const publicEngineDir = fileURLToPath(new URL(`./public/engine/stockfish-${engineVersion}/`, import.meta.url))
+  const distEngineDir = fileURLToPath(new URL(`./dist/engine/stockfish-${engineVersion}/`, import.meta.url))
+  let isBuild = false
+  return {
+    name: 'gambit-copy-engine',
+    configResolved(config) {
+      isBuild = config.command === 'build'
+    },
+    buildStart() {
+      ensureEngineAssetsIn(publicEngineDir)
+    },
+    closeBundle() {
+      if (!isBuild) return
+      const jsPath = join(distEngineDir, `${engineFileStem}.js`)
+      const wasmPath = join(distEngineDir, `${engineFileStem}.wasm`)
+      if (!existsSync(jsPath) || !existsSync(wasmPath)) {
+        ensureEngineAssetsIn(distEngineDir)
+      }
+    },
+  }
+}
 
 const publicShellFiles = ['manifest.webmanifest', 'icons/gambit-192.png', 'icons/gambit-512.png']
 const devApiRoutes = new Set(['auth', 'progress', 'datasets', 'sync', 'coach'])
@@ -174,4 +233,4 @@ function offlineApp(): Plugin {
   }
 }
 
-export default defineConfig({ plugins: [localApiDev(), offlineApp()] })
+export default defineConfig({ plugins: [copyEnginePlugin(), localApiDev(), offlineApp()] })

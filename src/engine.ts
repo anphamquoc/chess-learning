@@ -29,6 +29,73 @@ export type EngineResult = {
 export const engineVersion = 'Stockfish.js 19.0.2 lite single-thread'
 export const engineAssetPath = 'engine/stockfish-19.0.2/stockfish-19-lite-single'
 
+export type EngineErrorCode =
+  | 'worker_load_failed'
+  | 'wasm_unsupported'
+  | 'timeout'
+  | 'cancelled'
+  | 'invalid_position'
+  | 'invalid_move'
+  | 'protocol_error'
+
+export class EngineError extends Error {
+  readonly code: EngineErrorCode
+
+  constructor(code: EngineErrorCode, message: string) {
+    super(message)
+    this.name = 'EngineError'
+    this.code = code
+  }
+}
+
+export function localizeEngineError(err: unknown, lang: 'vi' | 'en'): string {
+  const code: EngineErrorCode | null =
+    err instanceof EngineError
+      ? err.code
+      : (() => {
+          const msg = err instanceof Error ? err.message : String(err ?? '')
+          const name = err instanceof Error ? err.name : ''
+          if (name === 'AbortError' || /cancelled/i.test(msg)) return 'cancelled'
+          if (/webassembly|wasm/i.test(msg)) return 'wasm_unsupported'
+          if (/timed out/i.test(msg)) return 'timeout'
+          if (/could not load|worker/i.test(msg)) return 'worker_load_failed'
+          if (/invalid move/i.test(msg)) return 'invalid_move'
+          if (/read a message|protocol/i.test(msg)) return 'protocol_error'
+          if (/invalid.*position|invalid/i.test(msg)) return 'invalid_position'
+          return null
+        })()
+
+  if (code === 'worker_load_failed') {
+    return lang === 'vi'
+      ? 'Không thể tải engine Stockfish (worker/WASM bị chặn hoặc chưa sẵn sàng). Hãy kiểm tra kết nối và bấm Thử lại.'
+      : 'Could not load the Stockfish engine (worker/WASM blocked or unavailable). Check your connection and press Retry.'
+  }
+  if (code === 'wasm_unsupported') {
+    return lang === 'vi'
+      ? 'Trình duyệt hiện tại không hỗ trợ WebAssembly để chạy Stockfish.'
+      : 'This browser does not support WebAssembly required by Stockfish.'
+  }
+  if (code === 'timeout') {
+    return lang === 'vi'
+      ? 'Stockfish phân tích quá thời gian cho phép. Hãy thử giảm độ sâu (Depth) và bấm Thử lại.'
+      : 'Stockfish search timed out. Try a lower depth and retry.'
+  }
+  if (code === 'protocol_error' || code === 'invalid_move') {
+    return lang === 'vi'
+      ? 'Engine Stockfish gặp lỗi phản hồi bất thường. Bấm Thử lại để khởi động lại worker.'
+      : 'Stockfish returned an unexpected response. Press Retry to restart the worker.'
+  }
+  if (code === 'invalid_position') {
+    return lang === 'vi' ? 'Thế cờ không hợp lệ để phân tích.' : 'Invalid chess position for analysis.'
+  }
+  if (code === 'cancelled') {
+    return lang === 'vi' ? 'Đã hủy phân tích.' : 'Analysis cancelled.'
+  }
+  return lang === 'vi'
+    ? 'Không thể phân tích thế cờ lúc này. Bấm Thử lại.'
+    : 'Analysis is currently unavailable. Press Retry.'
+}
+
 type EngineWorker = {
   onmessage: ((event: MessageEvent) => void) | null
   onerror: ((event: ErrorEvent) => void) | null
@@ -179,7 +246,7 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
     } else if (line.startsWith('bestmove ')) {
       const move = line.split(/\s+/, 3)[1]
       if (!uciMove.test(move) && move !== '(none)' && move !== '0000') {
-        fail(new Error('Stockfish returned an invalid move.'))
+        fail(new EngineError('invalid_move', 'Stockfish returned an invalid move.'))
         return
       }
       const lines =
@@ -199,6 +266,9 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
   }
 
   function openWorker() {
+    if (typeof WebAssembly === 'undefined') {
+      throw new EngineError('wasm_unsupported', 'WebAssembly is not supported in this browser.')
+    }
     const next = makeWorker()
     worker = next
     next.onmessage = (event) => {
@@ -211,10 +281,10 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
     next.onerror = (event) => {
       if (worker !== next) return
       event.preventDefault()
-      fail(new Error(event.message || 'Could not load the Stockfish worker.'))
+      fail(new EngineError('worker_load_failed', event.message || 'Could not load the Stockfish worker.'))
     }
     next.onmessageerror = () => {
-      if (worker === next) fail(new Error('Could not read a message from Stockfish.'))
+      if (worker === next) fail(new EngineError('protocol_error', 'Could not read a message from Stockfish.'))
     }
     post('uci')
   }
@@ -256,7 +326,7 @@ export function createEngine({ makeWorker = defaultWorker, timeoutMs = 20_000 }:
         multiLines: new Map(),
         resolve,
         reject,
-        timer: setTimeout(() => fail(new Error('Stockfish search timed out.')), timeoutMs),
+        timer: setTimeout(() => fail(new EngineError('timeout', 'Stockfish search timed out.')), timeoutMs),
       }
       pending = task
       try {

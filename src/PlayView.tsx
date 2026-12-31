@@ -8,6 +8,7 @@ import { PieceSvg } from './ChessPieces'
 import { exportGamePgn, getMaterialState } from './chess'
 import type { Color, GameOutcome, GameRecord, MoveInput, PlayVariant, Square } from './chess'
 import { formatClock, timeLeft } from './clock'
+import { localizeEngineError } from './engine'
 import { t, translateReason } from './i18n'
 import {
   IconCheck,
@@ -790,7 +791,7 @@ export function PlayView({
           {!isOver && botError && (
             <div className="panel-body">
               <p className="status-alert" role="alert">
-                {botError}
+                {localizeEngineError(botError, lang)}
               </p>
               <button
                 type="button"

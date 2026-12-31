@@ -271,5 +271,16 @@ describe('puzzleLifecycle (v5 Phase 1)', () => {
     expect(nextDay.uniqueSolvedToday).toBe(0)
     expect(nextDay.attemptsToday).toBe(0)
     expect(nextDay.uniqueSolvedAllTime).toBe(4)
+
+    // Assisted counts toward daily goal, revealed & skipped do not; re-solving on day 2 counts as 1 unique for day 2
+    finalizeAttempt({ attemptId: 'd2-assist', puzzleId: 'p-assist', outcome: 'ASSISTED', now: day2 + 1000 }, store)
+    finalizeAttempt({ attemptId: 'd2-rev', puzzleId: 'p-rev', outcome: 'REVEALED', now: day2 + 2000 }, store)
+    finalizeAttempt({ attemptId: 'd2-skip', puzzleId: 'p-skip', outcome: 'SKIPPED', now: day2 + 3000 }, store)
+    finalizeAttempt({ attemptId: 'd2-re', puzzleId: 'p1', outcome: 'SOLVED', now: day2 + 4000 }, store)
+    const day2Summary = computeDailyPuzzleSummary(day2 + 5000, store)
+    expect(day2Summary.uniqueSolvedToday).toBe(2)
+    expect(day2Summary.uniqueIndependentToday).toBe(1)
+    expect(day2Summary.attemptsToday).toBe(4)
+    expect(day2Summary.uniqueSolvedAllTime).toBe(4)
   })
 })

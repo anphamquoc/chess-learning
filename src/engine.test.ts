@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createEngine, engineVersion } from './engine'
+import { createEngine, EngineError, engineVersion, localizeEngineError } from './engine'
 
 const startingFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
 
@@ -135,6 +135,20 @@ describe('Stockfish worker', () => {
     await expect(botSearch).resolves.toMatchObject({ bestMove: 'd2d4', depth: 8 })
     expect(worker.postMessage.mock.calls.length).toBeGreaterThan(callsAfterFirst)
 
+    engine.dispose()
+  })
+
+  it('emits structured EngineError codes and localizes errors in VI and EN', async () => {
+    const worker = fakeWorker()
+    const engine = createEngine({ makeWorker: () => worker })
+    const p = engine.search({ fen: startingFen, depth: 4 })
+    worker.onerror?.(new ErrorEvent('error', { message: 'Could not load the Stockfish worker.' }))
+    await expect(p).rejects.toSatisfy((err: unknown) => err instanceof EngineError && err.code === 'worker_load_failed')
+
+    expect(localizeEngineError(new EngineError('worker_load_failed', 'boom'), 'vi')).toContain('worker/WASM')
+    expect(localizeEngineError(new EngineError('timeout', 'boom'), 'en')).toContain('timed out')
+    expect(localizeEngineError(new EngineError('protocol_error', 'boom'), 'vi')).toContain('khởi động lại')
+    expect(localizeEngineError('Could not load the Stockfish worker.', 'vi')).toContain('Thử lại')
     engine.dispose()
   })
 })

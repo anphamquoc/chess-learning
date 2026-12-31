@@ -21,7 +21,7 @@
     "puzzles:publish": "node scripts/r2-publish.mjs",
     "puzzles:cors": "node scripts/r2-publish.mjs --set-cors",
     "prebuild": "node scripts/copy-engine.mjs",
-    "build": "npm run typecheck && vite build",
+    "build": "node scripts/copy-engine.mjs && npm run typecheck && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
