@@ -1409,7 +1409,7 @@ export function Training({
                   autoQueen={settings.autoQueen}
                   showCoordinates={settings.showCoordinates}
                   language={lang}
-                  interactive={!solved && replayStep === null}
+                  interactive={!isInitializing && !solved && replayStep === null}
                   onMove={handleMove}
                 />
               ) : (

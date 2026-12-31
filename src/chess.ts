@@ -14,6 +14,7 @@ export type MoveInput = {
 }
 
 export type PlayVariant = 'standard' | 'coach' | 'opening' | 'adaptive' | 'handicap' | 'eve'
+export type PgnResult = '1-0' | '0-1' | '1/2-1/2'
 
 export type GameRecord = {
   id: string
@@ -24,6 +25,9 @@ export type GameRecord = {
   resignedBy?: Color
   timedOutBy?: Color
   drawAgreed?: boolean
+  imported?: boolean
+  importedResult?: PgnResult
+  pgnHeaders?: Record<string, string>
   clock?: GameClock
   mode?: 'local' | 'bot'
   playVariant?: PlayVariant
@@ -77,7 +81,8 @@ export function buildPosition(record: GameRecord, ply = record.moves.length): Ch
 export function playMove(record: GameRecord, move: MoveInput, now = Date.now()): GameRecord | null {
   const position = buildPosition(record)
 
-  if (record.resignedBy || record.timedOutBy || record.drawAgreed || position.isGameOver()) return null
+  if (record.resignedBy || record.timedOutBy || record.drawAgreed || record.importedResult || position.isGameOver())
+    return null
   const clock = record.clock
   if (clock && clock.startedAt === null) return null
   const settled = settleTimeout(record, now, position)
@@ -103,7 +108,8 @@ export function playMove(record: GameRecord, move: MoveInput, now = Date.now()):
 export function resign(record: GameRecord): GameRecord {
   const position = buildPosition(record)
 
-  if (record.resignedBy || record.timedOutBy || record.drawAgreed || position.isGameOver()) return record
+  if (record.resignedBy || record.timedOutBy || record.drawAgreed || record.importedResult || position.isGameOver())
+    return record
   const now = Date.now()
   const settled = settleTimeout(record, now, position)
   if (settled !== record) return settled
@@ -118,7 +124,8 @@ export function resign(record: GameRecord): GameRecord {
 
 export function agreeDraw(record: GameRecord): GameRecord {
   const position = buildPosition(record)
-  if (record.resignedBy || record.timedOutBy || record.drawAgreed || position.isGameOver()) return record
+  if (record.resignedBy || record.timedOutBy || record.drawAgreed || record.importedResult || position.isGameOver())
+    return record
   const now = Date.now()
   const settled = settleTimeout(record, now, position)
   if (settled !== record) return settled
@@ -177,17 +184,35 @@ export function gameOutcome(record: GameRecord, position = buildPosition(record)
     return { winner: hasOtherPiece ? opponent : null, reason: 'timeout' }
   }
 
+  if (record.importedResult === '1-0') {
+    return { winner: 'w', reason: 'pgn result' }
+  }
+  if (record.importedResult === '0-1') {
+    return { winner: 'b', reason: 'pgn result' }
+  }
+  if (record.importedResult === '1/2-1/2') {
+    return { winner: null, reason: 'pgn result' }
+  }
+
   return null
 }
 
 export function undoMoves(record: GameRecord, count = 1): GameRecord {
   const removeCount = Math.max(0, Math.min(count, record.moves.length))
-  if (removeCount === 0 && !record.resignedBy && !record.timedOutBy && !record.drawAgreed) return record
+  if (
+    removeCount === 0 &&
+    !record.resignedBy &&
+    !record.timedOutBy &&
+    !record.drawAgreed &&
+    !record.importedResult
+  )
+    return record
   const now = Date.now()
-  const { resignedBy: _r, timedOutBy: _t, drawAgreed: _d, ...rest } = record
+  const { resignedBy: _r, timedOutBy: _t, drawAgreed: _d, importedResult: _ir, ...rest } = record
   void _r
   void _t
   void _d
+  void _ir
   return {
     ...rest,
     moves: record.moves.slice(0, record.moves.length - removeCount),
@@ -251,43 +276,154 @@ export function exportGamePgn(record: GameRecord): string {
       ? '0-1'
       : '1/2-1/2'
     : '*'
-  const date = record.createdAt.slice(0, 10).replace(/-/g, '.')
-  const whiteName =
+  const fallbackDate = record.createdAt.slice(0, 10).replace(/-/g, '.')
+  const fallbackWhite =
     record.mode === 'bot' ? (record.playerColor === 'b' ? `Stockfish (${record.botElo ?? `d${record.engineDepth ?? 8}`})` : 'Player') : 'White'
-  const blackName =
+  const fallbackBlack =
     record.mode === 'bot' ? (record.playerColor === 'b' ? 'Player' : `Stockfish (${record.botElo ?? `d${record.engineDepth ?? 8}`})`) : 'Black'
-  position.setHeader('Event', 'Gambit Journal')
-  position.setHeader('Date', date)
-  position.setHeader('White', whiteName)
-  position.setHeader('Black', blackName)
+  const saved = record.pgnHeaders ?? {}
+  for (const [key, value] of Object.entries(saved)) {
+    if (key === 'FEN' || key === 'SetUp' || key === 'Result') continue
+    if (typeof value === 'string' && value.length > 0) position.setHeader(key, value)
+  }
+  position.setHeader('Event', saved.Event || 'Gambit Journal')
+  if (saved.Site) position.setHeader('Site', saved.Site)
+  position.setHeader('Date', saved.Date || fallbackDate)
+  if (saved.Round) position.setHeader('Round', saved.Round)
+  position.setHeader('White', saved.White || fallbackWhite)
+  position.setHeader('Black', saved.Black || fallbackBlack)
   position.setHeader('Result', result)
-  if (record.timeControlLabel) position.setHeader('TimeControl', record.timeControlLabel)
+  if (record.timeControlLabel && !saved.TimeControl) position.setHeader('TimeControl', record.timeControlLabel)
   return position.pgn()
 }
 
 const standardStartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+const validResultTokens = new Set(['1-0', '0-1', '1/2-1/2', '*'])
 
-export function importGamePgn(pgnText: string): GameRecord {
+function extractRawPgnHeaderResult(pgnText: string): string | null {
+  const match = /^\s*\[Result\s+"([^"]*)"\]/m.exec(pgnText)
+  return match ? match[1].trim() : null
+}
+
+function extractMovetextResult(pgnText: string): string | null {
+  const withoutHeaders = pgnText
+    .replace(/^\s*\[[^\]]*\]\s*$/gm, '')
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/;[^\r\n]*/g, ' ')
+    .trim()
+  const match = /(1-0|0-1|1\/2-1\/2|\*)\s*$/.exec(withoutHeaders)
+  return match ? match[1] : null
+}
+
+function localizePgnError(error: unknown, lang: 'vi' | 'en'): string {
+  const msg = error instanceof Error ? error.message : String(error ?? '')
+  const invalidMoveMatch = /Invalid move in PGN:\s*([^\s.,;)]+)/i.exec(msg)
+  if (invalidMoveMatch) {
+    return lang === 'vi'
+      ? `Nước đi PGN không hợp lệ: "${invalidMoveMatch[1]}". Hãy kiểm tra lại ký hiệu SAN và thứ tự lượt đi.`
+      : `Invalid PGN move: "${invalidMoveMatch[1]}". Check SAN notation and turn order.`
+  }
+  const foundMatch = /Expected .+ but ("[^"]+"|end of input) found/i.exec(msg)
+  if (foundMatch) {
+    const token = foundMatch[1]
+    return lang === 'vi'
+      ? `Cú pháp PGN không hợp lệ quanh ký tự ${token}. Hãy kiểm tra lại số nước, ký hiệu quân và kết quả cuối ván.`
+      : `Invalid PGN syntax near ${token}. Check move numbers, piece notation, and final result marker.`
+  }
+  if (/empty/i.test(msg)) {
+    return lang === 'vi' ? 'Nội dung PGN trống.' : 'PGN is empty.'
+  }
+  if (/fen/i.test(msg)) {
+    return lang === 'vi'
+      ? 'Thẻ FEN trong PGN không hợp lệ.'
+      : 'The FEN header in this PGN is invalid.'
+  }
+  return lang === 'vi'
+    ? 'Không thể đọc PGN. Vui lòng kiểm tra định dạng thẻ [Header] và biên bản nước đi.'
+    : 'Could not parse PGN. Please check the [Header] tags and move list.'
+}
+
+export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en'): GameRecord {
   const trimmed = pgnText.trim()
-  if (!trimmed) throw new Error('PGN is empty.')
+  if (!trimmed) throw new Error(lang === 'vi' ? 'Nội dung PGN trống.' : 'PGN is empty.')
+
+  const headerResultRaw = extractRawPgnHeaderResult(trimmed)
+  const movetextResult = extractMovetextResult(trimmed)
+  if (headerResultRaw && !validResultTokens.has(headerResultRaw)) {
+    throw new Error(
+      lang === 'vi'
+        ? `Thẻ Result trong PGN không hợp lệ: "${headerResultRaw}" (chỉ chấp nhận 1-0, 0-1, 1/2-1/2 hoặc *).`
+        : `Invalid PGN Result header: "${headerResultRaw}" (expected 1-0, 0-1, 1/2-1/2, or *).`,
+    )
+  }
+  if (
+    headerResultRaw &&
+    movetextResult &&
+    headerResultRaw !== '*' &&
+    movetextResult !== '*' &&
+    headerResultRaw !== movetextResult
+  ) {
+    throw new Error(
+      lang === 'vi'
+        ? `Kết quả trong thẻ Result (${headerResultRaw}) mâu thuẫn với ký hiệu cuối biên bản (${movetextResult}).`
+        : `PGN Result header (${headerResultRaw}) conflicts with movetext termination marker (${movetextResult}).`,
+    )
+  }
+
   const chess = new Chess()
-  chess.loadPgn(trimmed)
+  try {
+    chess.loadPgn(trimmed)
+  } catch (err) {
+    throw new Error(localizePgnError(err, lang), { cause: err })
+  }
+
   const verbose = chess.history({ verbose: true })
-  const headers = chess.getHeaders()
-  const startingFen = headers.FEN && headers.FEN !== standardStartFen ? headers.FEN : undefined
+  const rawHeaders = chess.getHeaders()
+  const pgnHeaders: Record<string, string> = {}
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (typeof value === 'string' && value.trim().length > 0 && key.length <= 40 && value.length <= 200) {
+      pgnHeaders[key] = value.trim()
+    }
+  }
+
+  const declaredResult =
+    (headerResultRaw && headerResultRaw !== '*' ? headerResultRaw : undefined) ??
+    (movetextResult && movetextResult !== '*' ? movetextResult : undefined)
+
+  if (chess.isCheckmate() && declaredResult) {
+    const checkmateWinner = chess.turn() === 'w' ? '0-1' : '1-0'
+    if (declaredResult !== checkmateWinner) {
+      throw new Error(
+        lang === 'vi'
+          ? `Kết quả PGN (${declaredResult}) mâu thuẫn với thế chiếu hết trên bàn cờ (${checkmateWinner}).`
+          : `PGN result (${declaredResult}) conflicts with checkmate on the board (${checkmateWinner}).`,
+      )
+    }
+  }
+
+  const startingFen = pgnHeaders.FEN && pgnHeaders.FEN !== standardStartFen ? pgnHeaders.FEN : undefined
   const record = createGame()
   const moves: MoveInput[] = verbose.map((m) => ({
     from: m.from,
     to: m.to,
     ...(m.promotion && { promotion: m.promotion as Promotion }),
   }))
-  const result = headers.Result
+  const importedResult: PgnResult | undefined =
+    declaredResult === '1-0' || declaredResult === '0-1' || declaredResult === '1/2-1/2'
+      ? declaredResult
+      : undefined
+  if (importedResult) pgnHeaders.Result = importedResult
+
+  const eventTag = pgnHeaders.Event && pgnHeaders.Event !== '?' ? pgnHeaders.Event.slice(0, 40) : undefined
   return {
     ...record,
     moves,
     ...(startingFen && { startingFen }),
-    ...(result === '1/2-1/2' && !chess.isGameOver() && { drawAgreed: true }),
+    ...(importedResult && { importedResult }),
+    ...(importedResult === '1/2-1/2' && !chess.isGameOver() && { drawAgreed: true }),
+    ...(Object.keys(pgnHeaders).length > 0 && { pgnHeaders }),
+    imported: true,
     mode: 'local',
-    ...(headers.Event && { tags: [headers.Event.slice(0, 40)] }),
+    ...(eventTag && { tags: [eventTag] }),
   }
 }

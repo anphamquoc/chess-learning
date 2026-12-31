@@ -73,6 +73,9 @@ export function GameHistory({
       const outcome = gameOutcome(entry, buildPosition(entry))
       const text = [
         entry.mode === 'bot' ? `stockfish bot ${entry.botElo ?? ''}` : 'local 2 người',
+        entry.pgnHeaders?.White ?? '',
+        entry.pgnHeaders?.Black ?? '',
+        entry.pgnHeaders?.Event ?? '',
         entry.timeControlLabel ?? '',
         openingMap.get(entry.id) ?? '',
         (entry.tags ?? []).join(' '),
@@ -98,7 +101,7 @@ export function GameHistory({
 
   function handleImport() {
     try {
-      const record = importGamePgn(pgnText)
+      const record = importGamePgn(pgnText, language)
       onImportGame(record)
       setPgnText('')
       setImportErr('')
@@ -106,7 +109,13 @@ export function GameHistory({
       setShowImport(false)
     } catch (err) {
       setImportMsg('')
-      setImportErr(err instanceof Error ? err.message : 'Invalid PGN.')
+      setImportErr(
+        err instanceof Error
+          ? err.message
+          : language === 'vi'
+            ? 'Không thể đọc PGN. Vui lòng kiểm tra lại định dạng.'
+            : 'Invalid PGN.',
+      )
     }
   }
 
@@ -246,7 +255,9 @@ export function GameHistory({
                         <span>
                           {entry.mode === 'bot'
                             ? `${t(language, 'opponentBot')}${entry.botElo ? ` ~${entry.botElo}` : ''}`
-                            : t(language, 'opponentLocal')}
+                            : entry.pgnHeaders?.White && entry.pgnHeaders?.Black && entry.pgnHeaders.White !== '?' && entry.pgnHeaders.Black !== '?'
+                              ? `${entry.pgnHeaders.White} vs ${entry.pgnHeaders.Black}`
+                              : t(language, 'opponentLocal')}
                         </span>
                         {opLabel && <span className="opening-pill">{opLabel}</span>}
                         {entry.timeControlLabel && <span className="subtle-text mono">{entry.timeControlLabel}</span>}

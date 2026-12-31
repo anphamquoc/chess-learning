@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { computeBotStats } from './bots'
 import { buildPosition, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
@@ -10,7 +10,7 @@ import { loadCompletedMiddlegame, middlegameScenarios } from './middlegame'
 import { loadCompletedPractice, practiceScenarios } from './practice'
 import { computePuzzleAnalytics } from './puzzleAnalytics'
 import { computeDailyPuzzleSummary, formatDailyGoalText } from './puzzleLifecycle'
-import { builtinPackPuzzles, loadOfflinePuzzlePack } from './puzzlePack'
+import { loadOfflinePuzzlePack } from './puzzlePack'
 import type { PackPuzzle } from './puzzlePack'
 import { translateThemeLabel } from './puzzleReview'
 import { loadIndexedPuzzles } from './puzzleStore'
@@ -32,21 +32,45 @@ export function StatsView({
   language: Language
   onPracticeTheme?: (theme: string) => void
 }) {
-  const [puzzlePool, setPuzzlePool] = useState<PackPuzzle[]>(builtinPackPuzzles)
+  const [puzzlePool, setPuzzlePool] = useState<PackPuzzle[]>([])
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+
+  const loadInventory = useCallback(() => {
+    setCatalogStatus('loading')
+    return Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()])
+      .then(([base, indexed]) => {
+        const merged = new Map<string, PackPuzzle>()
+        for (const p of base) merged.set(p.id, p)
+        for (const p of indexed) merged.set(p.id, p)
+        return Array.from(merged.values())
+      })
+  }, [])
 
   useEffect(() => {
     let active = true
-    void Promise.all([loadOfflinePuzzlePack(), loadIndexedPuzzles()]).then(([base, indexed]) => {
-      if (!active) return
-      const merged = new Map<string, PackPuzzle>()
-      for (const p of base) merged.set(p.id, p)
-      for (const p of indexed) merged.set(p.id, p)
-      setPuzzlePool(Array.from(merged.values()))
-    })
+    void loadInventory()
+      .then((merged) => {
+        if (!active) return
+        setPuzzlePool(merged)
+        setCatalogStatus('ready')
+      })
+      .catch(() => {
+        if (!active) return
+        setCatalogStatus('error')
+      })
     return () => {
       active = false
     }
-  }, [])
+  }, [loadInventory])
+
+  const retryInventory = () => {
+    void loadInventory()
+      .then((merged) => {
+        setPuzzlePool(merged)
+        setCatalogStatus('ready')
+      })
+      .catch(() => setCatalogStatus('error'))
+  }
 
   const puzzleStats = useMemo(() => computePuzzleAnalytics(puzzlePool), [puzzlePool])
   const dailySummary = useMemo(() => computeDailyPuzzleSummary(), [])
@@ -327,11 +351,31 @@ export function StatsView({
       <section className="panel">
         <div className="panel-head">
           <h2>{language === 'vi' ? 'Phân tích câu đố (v5)' : 'Puzzle Analytics (v5)'}</h2>
-          <span className="subtle-text mono">
-            {puzzleStats.installedUnique} {language === 'vi' ? 'đã cài' : 'installed'} · {puzzleStats.dueSrsCount} SRS
+          <span className="subtle-text mono" aria-live="polite">
+            {catalogStatus === 'loading'
+              ? language === 'vi'
+                ? 'Đang tải kho…'
+                : 'Loading inventory…'
+              : catalogStatus === 'error'
+                ? language === 'vi'
+                  ? 'Lỗi đọc kho câu đố'
+                  : 'Inventory load error'
+                : `${puzzleStats.installedUnique.toLocaleString()} ${language === 'vi' ? 'đã cài' : 'installed'} · ${puzzleStats.dueSrsCount} SRS`}
           </span>
         </div>
         <div className="panel-body">
+          {catalogStatus === 'error' && (
+            <div className="status-alert" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+              <span>
+                {language === 'vi'
+                  ? 'Không thể đọc toàn bộ kho câu đố từ IndexedDB.'
+                  : 'Could not read puzzle inventory from IndexedDB.'}
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={retryInventory}>
+                {language === 'vi' ? 'Thử lại' : 'Retry'}
+              </button>
+            </div>
+          )}
           <div className="subtle-text" style={{ fontSize: '0.76rem' }}>
             {formatDailyGoalText(dailySummary, language)} ·{' '}
             {language === 'vi'
@@ -341,9 +385,33 @@ export function StatsView({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.6rem' }}>
             <div className="stat-card">
               <span className="stat-label">{language === 'vi' ? 'Giải độc lập / Chưa gặp' : 'Indep. solved / Unseen'}</span>
-              <strong className="mono">{puzzleStats.independentlySolvedInScope} / {puzzleStats.unseenInScope}</strong>
+              <strong className="mono">
+                {catalogStatus === 'loading'
+                  ? language === 'vi'
+                    ? 'Đang tải…'
+                    : 'Loading…'
+                  : catalogStatus === 'error'
+                    ? '—'
+                    : `${puzzleStats.independentlySolvedInScope.toLocaleString()} / ${puzzleStats.unseenInScope.toLocaleString()}`}
+              </strong>
               <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
-                {language === 'vi' ? `Thành thạo: ${puzzleStats.masteredInScope}` : `Mastered: ${puzzleStats.masteredInScope}`}
+                {catalogStatus === 'ready'
+                  ? language === 'vi'
+                    ? `Trong kho máy (${puzzleStats.installedUnique.toLocaleString()} câu) · Thành thạo: ${puzzleStats.masteredInScope}${
+                        puzzleStats.allTimeSolved !== puzzleStats.independentlySolvedInScope ||
+                        puzzleStats.allTimeAttempted > puzzleStats.attemptedInScope
+                          ? ` · Toàn tài khoản: ${puzzleStats.allTimeSolved} giải độc lập / ${puzzleStats.allTimeAttempted} đã thử`
+                          : ''
+                      }`
+                    : `Local cache (${puzzleStats.installedUnique.toLocaleString()}) · Mastered: ${puzzleStats.masteredInScope}${
+                        puzzleStats.allTimeSolved !== puzzleStats.independentlySolvedInScope ||
+                        puzzleStats.allTimeAttempted > puzzleStats.attemptedInScope
+                          ? ` · Account total: ${puzzleStats.allTimeSolved} solved / ${puzzleStats.allTimeAttempted} attempted`
+                          : ''
+                      }`
+                  : language === 'vi'
+                    ? 'Đang đồng bộ danh mục câu đố trên máy…'
+                    : 'Reading installed puzzle inventory…'}
               </span>
             </div>
             <div className="stat-card">

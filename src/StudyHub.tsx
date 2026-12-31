@@ -1453,7 +1453,24 @@ export function StudyHub({
                             {donePractice.has(sc.id) ? '✓ ' : ''}
                             {lang === 'vi' ? sc.titleVi : sc.titleEn}
                           </strong>
-                          <span>{sc.difficulty} · {sc.goal}</span>
+                          <span>
+                            {localizeLevel(sc.difficulty, lang)} ·{' '}
+                            {sc.goal === 'win'
+                              ? lang === 'vi'
+                                ? 'Thắng'
+                                : 'Win'
+                              : sc.goal === 'mate'
+                                ? lang === 'vi'
+                                  ? 'Chiếu hết'
+                                  : 'Mate'
+                                : sc.goal === 'hold'
+                                  ? lang === 'vi'
+                                    ? 'Cầm hòa'
+                                    : 'Hold draw'
+                                  : lang === 'vi'
+                                    ? 'Hòa'
+                                    : 'Draw'}
+                          </span>
                         </button>
                       </li>
                     ))}

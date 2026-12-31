@@ -159,7 +159,11 @@ export function Notebook({
               <input
                 type="search"
                 className="input"
-                placeholder={t(lang, 'searchPlaceholder')}
+                placeholder={
+                  lang === 'vi'
+                    ? 'Tìm theo tiêu đề, nội dung, thẻ…'
+                    : 'Search by title, body, tags…'
+                }
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -169,7 +173,20 @@ export function Notebook({
                 {lang === 'vi' ? 'Đang tải ghi chú…' : 'Loading notes…'}
               </p>
             ) : filtered.length === 0 ? (
-              <p className="muted-text">{t(lang, 'noNotesYet')}</p>
+              query.trim() && notes.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', alignItems: 'flex-start' }}>
+                  <p className="muted-text" role="status" style={{ margin: 0 }}>
+                    {lang === 'vi'
+                      ? `Không tìm thấy ghi chú phù hợp với "${query.trim()}".`
+                      : `No notes match "${query.trim()}".`}
+                  </p>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setQuery('')}>
+                    {lang === 'vi' ? 'Xóa tìm kiếm' : 'Clear search'}
+                  </button>
+                </div>
+              ) : (
+                <p className="muted-text">{t(lang, 'noNotesYet')}</p>
+              )
             ) : (
               <ul className="list-stack">
                 {filtered.map((note) => (

@@ -212,6 +212,11 @@ export function GameData({
           <h2>{t(language, 'cloudBackupTitle')}</h2>
         </div>
         <div className="panel-body">
+          <p className="subtle-text" style={{ fontSize: '0.78rem', margin: 0 }}>
+            {language === 'vi'
+              ? 'Bản sao lưu ván đấu thủ công (/api/sync) — tách biệt với đồng bộ tiến độ PostgreSQL tự động. Hiện "Revision 0: 0 games" là bình thường nếu bạn chưa từng tải bản sao lưu thủ công lên đây.'
+              : 'Optional manual game backup snapshot (/api/sync) — separate from automatic PostgreSQL progress sync. "Revision 0: 0 games" is normal if no manual backup has been uploaded yet.'}
+          </p>
           {!user ? (
             <div className="field">
               <p className="subtle-text" style={{ fontSize: '0.82rem' }}>

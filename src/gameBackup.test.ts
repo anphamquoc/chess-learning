@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createGame, playMove } from './chess'
+import { createGame, importGamePgn, playMove } from './chess'
 import { maxBackupBytes, readBackup } from './gameBackup'
 
 describe('game backup validation', () => {
@@ -12,6 +12,19 @@ describe('game backup validation', () => {
     expect(restored).toHaveLength(1)
     expect(restored[0].id).toBe(game.id)
     expect(restored[0].moves).toEqual(game.moves)
+  })
+
+  it('preserves imported PGN result and headers across backup validation (v13)', () => {
+    const imported = importGamePgn(
+      '[Event "QA v13"]\n[White "QA White"]\n[Black "QA Black"]\n[Result "1-0"]\n\n1. e4 e5 1-0',
+      'vi',
+    )
+    const restored = readBackup(JSON.stringify({ version: 1, games: [imported] }))
+    expect(restored[0].imported).toBe(true)
+    expect(restored[0].importedResult).toBe('1-0')
+    expect(restored[0].pgnHeaders?.White).toBe('QA White')
+    expect(restored[0].pgnHeaders?.Black).toBe('QA Black')
+    expect(restored[0].pgnHeaders?.Event).toBe('QA v13')
   })
 
   it('rejects unsupported future backup versions and duplicate IDs', () => {

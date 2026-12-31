@@ -50,6 +50,7 @@ const vi = {
   reason_resignation: 'đầu hàng',
   reason_timeout: 'hết giờ',
   reason_draw_agreement: 'thỏa thuận hòa',
+  reason_pgn_result: 'theo kết quả PGN',
 
   // Dashboard
   dashboardTitle: 'Tổng quan',
@@ -438,6 +439,7 @@ const en: Record<TranslationKey, string> = {
   reason_resignation: 'resignation',
   reason_timeout: 'timeout',
   reason_draw_agreement: 'draw agreement',
+  reason_pgn_result: 'by PGN result',
 
   // Dashboard
   dashboardTitle: 'Dashboard',
@@ -796,6 +798,8 @@ export function translateReason(lang: Language, reason: string): string {
       return t(lang, 'reason_timeout')
     case 'draw agreement':
       return t(lang, 'reason_draw_agreement')
+    case 'pgn result':
+      return t(lang, 'reason_pgn_result')
     default:
       return reason
   }

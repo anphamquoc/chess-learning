@@ -246,4 +246,63 @@ describe('local chess games', () => {
     expect(afterCastle).not.toBeNull()
     expect(buildPosition(afterCastle!).fen()).toBe('r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1')
   })
+
+  it('preserves Result and metadata headers across PGN import/export round-trip (v13)', () => {
+    const samplePgn = [
+      '[Event "QA v13"]',
+      '[Site "Hà Nội"]',
+      '[Date "2026.12.31"]',
+      '[Round "2"]',
+      '[White "QA White"]',
+      '[Black "QA Black"]',
+      '[Result "1-0"]',
+      '[ECO "C50"]',
+      '',
+      '1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 1-0',
+    ].join('\n')
+
+    const imported = importGamePgn(samplePgn, 'vi')
+    expect(imported.imported).toBe(true)
+    expect(imported.importedResult).toBe('1-0')
+    expect(imported.pgnHeaders?.Event).toBe('QA v13')
+    expect(imported.pgnHeaders?.Site).toBe('Hà Nội')
+    expect(imported.pgnHeaders?.Date).toBe('2026.12.31')
+    expect(imported.pgnHeaders?.Round).toBe('2')
+    expect(imported.pgnHeaders?.White).toBe('QA White')
+    expect(imported.pgnHeaders?.Black).toBe('QA Black')
+    expect(imported.pgnHeaders?.ECO).toBe('C50')
+    expect(gameOutcome(imported)).toEqual({ winner: 'w', reason: 'pgn result' })
+    expect(playMove(imported, { from: 'd2', to: 'd3' })).toBeNull()
+
+    const exported = exportGamePgn(imported)
+    expect(exported).toContain('[Event "QA v13"]')
+    expect(exported).toContain('[Site "Hà Nội"]')
+    expect(exported).toContain('[Date "2026.12.31"]')
+    expect(exported).toContain('[Round "2"]')
+    expect(exported).toContain('[White "QA White"]')
+    expect(exported).toContain('[Black "QA Black"]')
+    expect(exported).toContain('[ECO "C50"]')
+    expect(exported).toContain('[Result "1-0"]')
+    expect(exported.trim().endsWith('1-0')).toBe(true)
+
+    const reimported = importGamePgn(exported, 'vi')
+    expect(gameOutcome(reimported)).toEqual({ winner: 'w', reason: 'pgn result' })
+    expect(reimported.moves).toEqual(imported.moves)
+    expect(reimported.pgnHeaders?.White).toBe('QA White')
+
+    const blackWin = importGamePgn('[Result "0-1"]\n\n1. e4 e5 0-1', 'vi')
+    expect(gameOutcome(blackWin)).toEqual({ winner: 'b', reason: 'pgn result' })
+    const ongoing = importGamePgn('[Result "*"]\n\n1. e4 e5 *', 'vi')
+    expect(gameOutcome(ongoing)).toBeNull()
+  })
+
+  it('rejects conflicting PGN results and localizes parser errors in Vietnamese (v13)', () => {
+    expect(() => importGamePgn('1. e4 e5 2. Qh9', 'vi')).toThrow(/PGN|Qh9|9/)
+    expect(() => importGamePgn('1. e4 e5 2. Qh9', 'vi')).not.toThrow(/Expected .* but/)
+    expect(() => importGamePgn('[Result "1-0"]\n\n1. e4 e5 0-1', 'vi')).toThrow(/mâu thuẫn/)
+    expect(() =>
+      importGamePgn('[Result "1-0"]\n\n1. f3 e5 2. g4 Qh4# 1-0', 'vi'),
+    ).toThrow(/mâu thuẫn.*0-1/)
+    expect(() => importGamePgn('', 'vi')).toThrow(/trống/)
+  })
 })

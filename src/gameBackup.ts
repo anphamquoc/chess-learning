@@ -105,6 +105,20 @@ function normalizeGame(value: unknown): GameRecord {
   if (typeof raw.startingFen === 'string' && raw.startingFen.length <= 120)
     record.startingFen = raw.startingFen
   if (raw.drawAgreed === true) record.drawAgreed = true
+  if (raw.imported === true) record.imported = true
+  if (raw.importedResult === '1-0' || raw.importedResult === '0-1' || raw.importedResult === '1/2-1/2') {
+    record.importedResult = raw.importedResult
+  }
+  const pgnHeadersObj = object(raw.pgnHeaders)
+  if (pgnHeadersObj) {
+    const cleanHeaders: Record<string, string> = {}
+    for (const [k, v] of Object.entries(pgnHeadersObj).slice(0, 32)) {
+      if (k.length > 0 && k.length <= 40 && typeof v === 'string' && v.length <= 200) {
+        cleanHeaders[k] = v
+      }
+    }
+    if (Object.keys(cleanHeaders).length > 0) record.pgnHeaders = cleanHeaders
+  }
   if (raw.favorite === true) record.favorite = true
   if (Array.isArray(raw.tags)) {
     const clean = raw.tags.filter((item): item is string => typeof item === 'string' && item.length <= 40).slice(0, 12)
