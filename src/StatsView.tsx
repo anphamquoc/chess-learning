@@ -15,7 +15,8 @@ import type { PackPuzzle } from './puzzlePack'
 import { translateThemeLabel } from './puzzleReview'
 import { loadIndexedPuzzles } from './puzzleStore'
 import type { Language } from './settings'
-import { loadAttempts } from './trainingData'
+import { formatChallengeModeLabel, loadAttempts, loadChallengeHistory } from './trainingData'
+import type { RushMode } from './trainingData'
 
 function dayKey(ts: number | string): string {
   const d = new Date(ts)
@@ -49,6 +50,7 @@ export function StatsView({
 
   const puzzleStats = useMemo(() => computePuzzleAnalytics(puzzlePool), [puzzlePool])
   const dailySummary = useMemo(() => computeDailyPuzzleSummary(), [])
+  const challengeHistory = useMemo(() => loadChallengeHistory(), [])
   const { heatmap, totalActivities } = useMemo(() => {
     const counts = new Map<string, number>()
     for (const g of games) {
@@ -353,7 +355,8 @@ export function StatsView({
               </strong>
               <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
                 {puzzleStats.firstAttemptIndependentAccuracy.independentFirstSolves}/
-                {puzzleStats.firstAttemptIndependentAccuracy.eligibleFirstAttempts}
+                {puzzleStats.firstAttemptIndependentAccuracy.eligibleFirstAttempts}{' '}
+                {language === 'vi' ? 'câu duy nhất (câu đố thường)' : 'unique rated puzzles'}
               </span>
             </div>
             <div className="stat-card">
@@ -361,13 +364,28 @@ export function StatsView({
               <strong className="mono">
                 {puzzleStats.hintRate ?? '—'}% / {puzzleStats.revealRate ?? '—'}% / {puzzleStats.skipRate ?? '—'}%
               </strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {language === 'vi' ? 'Tính trên lượt câu đố thường đã kết thúc' : 'Over finalized regular attempts'}
+              </span>
             </div>
-            <div className="stat-card">
-              <span className="stat-label">{language === 'vi' ? 'Kỷ lục Rush / Survival / Streak' : 'Best Rush / Survival / Streak'}</span>
-              <strong className="mono">
-                {puzzleStats.rushHighScores.rush3}/{puzzleStats.rushHighScores.rush5}/{puzzleStats.rushHighScores.survival}/{puzzleStats.rushHighScores.streak}
-              </strong>
+          </div>
+          <div className="field">
+            <span className="stat-label">{language === 'vi' ? 'Kỷ lục thử thách theo chế độ' : 'Challenge high scores by mode'}</span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.5rem' }}>
+              {(['rush3', 'rush5', 'survival', 'streak'] as const satisfies readonly RushMode[]).map((m) => (
+                <div key={m} className="stat-card" data-high-score-mode={m}>
+                  <span className="stat-label">{formatChallengeModeLabel(m, language)}</span>
+                  <strong className="mono">{puzzleStats.rushHighScores[m]}</strong>
+                </div>
+              ))}
             </div>
+            {challengeHistory.length > 0 && (
+              <div className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
+                {language === 'vi'
+                  ? `Lượt gần nhất: ${formatChallengeModeLabel(challengeHistory[0].mode, 'vi')} — ${challengeHistory[0].score} điểm · ${challengeHistory[0].strikes} lỗi`
+                  : `Latest run: ${formatChallengeModeLabel(challengeHistory[0].mode, 'en')} — ${challengeHistory[0].score} pts · ${challengeHistory[0].strikes} strikes`}
+              </div>
+            )}
           </div>
           {puzzleStats.weakThemes.length > 0 && (
             <div className="field">

@@ -2,12 +2,17 @@ import { Chess } from 'chess.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   evaluatePuzzleMove,
+  formatChallengeModeLabel,
   getTrainingPlan,
   loadAttempts,
+  loadChallengeHistory,
+  loadRushHighScores,
   multiMovePuzzles,
   puzzles,
   reviewDueAt,
   saveAttempt,
+  saveChallengeRun,
+  saveRushHighScore,
 } from './trainingData'
 import type { Attempt } from './trainingData'
 
@@ -113,5 +118,40 @@ describe('training progress', () => {
     saveAttempt(pack2, store)
     expect(loadAttempts(store)).toHaveLength(2)
     expect(getTrainingPlan(loadAttempts(store), now).solvedToday).toBe(2)
+  })
+
+  it('tracks per-mode challenge high scores, labels, and deduplicated run history', () => {
+    const data = new Map<string, string>()
+    const store: Storage = {
+      get length() {
+        return data.size
+      },
+      clear: () => data.clear(),
+      getItem: (key: string) => data.get(key) ?? null,
+      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        data.delete(key)
+      },
+      setItem: (key: string, value: string) => {
+        data.set(key, value)
+      },
+    }
+
+    expect(formatChallengeModeLabel('rush3', 'vi')).toBe('Rush 3 phút')
+    expect(formatChallengeModeLabel('rush5', 'vi')).toBe('Rush 5 phút')
+    expect(formatChallengeModeLabel('survival', 'vi')).toBe('Survival')
+    expect(formatChallengeModeLabel('streak', 'vi')).toBe('Chuỗi thắng')
+
+    saveRushHighScore('survival', 3, store)
+    saveRushHighScore('survival', 1, store)
+    saveRushHighScore('rush3', 5, store)
+    expect(loadRushHighScores(store)).toEqual({ rush3: 5, rush5: 0, survival: 3, streak: 0 })
+
+    saveChallengeRun({ id: 'run-1', mode: 'survival', score: 1, strikes: 3, failedPuzzleIds: ['p1', 'p2', 'p3'], at: now }, store)
+    saveChallengeRun({ id: 'run-1', mode: 'survival', score: 1, strikes: 3, failedPuzzleIds: ['p1', 'p2', 'p3'], at: now }, store)
+    const history = loadChallengeHistory(store)
+    expect(history).toHaveLength(1)
+    expect(history[0].mode).toBe('survival')
+    expect(history[0].failedPuzzleIds).toEqual(['p1', 'p2', 'p3'])
   })
 })

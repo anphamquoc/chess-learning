@@ -240,8 +240,10 @@ export function StudyHub({
   const [srsFilter, setSrsFilter] = useState<'all' | 'due' | 'mastered'>('all')
   const [activeMistakeId, setActiveMistakeId] = useState<string | null>(() => loadMistakes()[0]?.id ?? null)
   const [srsStatus, setSrsStatus] = useState('')
+  const [srsFeedback, setSrsFeedback] = useState('')
   const [srsSolved, setSrsSolved] = useState(false)
   const [srsHint, setSrsHint] = useState(false)
+  const [srsRevealed, setSrsRevealed] = useState(false)
 
   const activeMistake = mistakes.find((m) => m.id === activeMistakeId) ?? mistakes[0] ?? null
   const mistakePos = useMemo(() => {
@@ -260,7 +262,9 @@ export function StudyHub({
     setActiveMistakeId(next[0]?.id ?? null)
     setSrsSolved(false)
     setSrsHint(false)
+    setSrsRevealed(false)
     setSrsStatus('')
+    setSrsFeedback('')
   }
 
   function handleMistakeMove(move: MoveInput) {
@@ -275,12 +279,26 @@ export function StudyHub({
 
   function rateMistake(rating: SrsRating) {
     if (!activeMistake) return
-    reviewMistake(activeMistake.id, rating)
+    const updated = reviewMistake(activeMistake.id, rating)
     const next = loadMistakes()
     setMistakes(next)
+    if (updated) {
+      const intervalText = updated.intervalDays < 1
+        ? lang === 'vi' ? 'trong ngày hôm nay (6 giờ)' : 'later today (6h)'
+        : lang === 'vi' ? `${updated.intervalDays} ngày` : `${updated.intervalDays} day(s)`
+      const basis = srsSolved
+        ? lang === 'vi' ? 'đã xác thực nước đi' : 'move-verified'
+        : lang === 'vi' ? 'tự đánh giá' : 'self-rated'
+      setSrsFeedback(
+        lang === 'vi'
+          ? `Đã hẹn ôn lại sau ${intervalText} (${basis}).`
+          : `Scheduled next review in ${intervalText} (${basis}).`,
+      )
+    }
     setActiveMistakeId(next.find((m) => m.id !== activeMistake.id)?.id ?? next[0]?.id ?? null)
     setSrsSolved(false)
     setSrsHint(false)
+    setSrsRevealed(false)
     setSrsStatus('')
   }
 
@@ -650,7 +668,7 @@ export function StudyHub({
                 position={mistakePos}
                 orientation={mistakePos.turn()}
                 highlightedSquares={srsHint && srsBest ? [srsBest.from] : []}
-                arrows={srsSolved && srsBest ? [{ from: srsBest.from, to: srsBest.to, color: '#3fb97c' }] : []}
+                arrows={(srsSolved || srsRevealed) && srsBest ? [{ from: srsBest.from, to: srsBest.to, color: '#3fb97c' }] : []}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
                 language={lang}
@@ -662,17 +680,44 @@ export function StudyHub({
               <section className="panel">
                 <div className="panel-head">
                   <h2>{activeMistake.label ?? activeMistake.source}</h2>
-                  {activeMistake.lossCp !== undefined && (
-                    <span className="badge badge-loss">-{activeMistake.lossCp} cp</span>
-                  )}
+                  <div className="header-actions">
+                    <span className={srsSolved ? 'badge badge-active' : 'badge badge-draw'} style={{ fontSize: '0.7rem' }}>
+                      {srsSolved
+                        ? lang === 'vi' ? 'Đã xác thực nước đi' : 'Move-verified'
+                        : srsRevealed
+                          ? lang === 'vi' ? 'Đã xem đáp án' : 'Answer revealed'
+                          : lang === 'vi' ? 'Chưa giải' : 'Unsolved'}
+                    </span>
+                    {activeMistake.lossCp !== undefined && (
+                      <span className="badge badge-loss">-{activeMistake.lossCp} cp</span>
+                    )}
+                  </div>
                 </div>
                 <div className="panel-body">
                   {srsStatus && <p className={srsSolved ? 'status-ok' : 'status-alert'} role="status">{srsStatus}</p>}
+                  {srsFeedback && <p className="subtle-text" role="status" style={{ fontSize: '0.78rem' }}>{srsFeedback}</p>}
+                  <div className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
+                    {lang === 'vi'
+                      ? `Lịch hiện tại: ${activeMistake.mastered ? 'Đã thuộc' : activeMistake.intervalDays === 0 ? 'Đến hạn ngay' : `${activeMistake.intervalDays} ngày`} · lặp ${activeMistake.repetitions} · hệ số ${activeMistake.ease.toFixed(2)}`
+                      : `Schedule: ${activeMistake.mastered ? 'Mastered' : activeMistake.intervalDays === 0 ? 'Due now' : `${activeMistake.intervalDays}d`} · reps ${activeMistake.repetitions} · ease ${activeMistake.ease.toFixed(2)}`}
+                  </div>
                   <div className="header-actions">
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSrsHint(true)}>
                       <IconHint size={14} />
                       {t(lang, 'hint')}
                     </button>
+                    {!srsSolved && !srsRevealed && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setSrsRevealed(true)
+                          setSrsHint(true)
+                        }}
+                      >
+                        {lang === 'vi' ? 'Xem đáp án' : 'Reveal answer'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -692,18 +737,32 @@ export function StudyHub({
                         const next = loadMistakes()
                         setMistakes(next)
                         setActiveMistakeId(next[0]?.id ?? null)
+                        setSrsSolved(false)
+                        setSrsRevealed(false)
+                        setSrsHint(false)
                       }}
                       aria-label={t(lang, 'deleteLine')}
                     >
                       <IconTrash size={14} />
                     </button>
                   </div>
-                  <div className="srs-grid">
-                    {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
-                      <button key={r} type="button" className="btn btn-secondary btn-sm" onClick={() => rateMistake(r)}>
-                        {t(lang, r === 'again' ? 'srsAgain' : r === 'hard' ? 'srsHard' : r === 'good' ? 'srsGood' : 'srsEasy')}
-                      </button>
-                    ))}
+                  <div className="field" style={{ gap: '0.3rem' }}>
+                    <span className="subtle-text" style={{ fontSize: '0.73rem' }}>
+                      {srsSolved
+                        ? lang === 'vi'
+                          ? 'Đã giải đúng — chọn lịch ôn tiếp theo:'
+                          : 'Solved — choose next review interval:'
+                        : lang === 'vi'
+                          ? 'Tự đánh giá lịch ôn (không cộng vào tỷ lệ giải đúng xác thực):'
+                          : 'Self-rate review schedule (does not count as verified solve accuracy):'}
+                    </span>
+                    <div className="srs-grid">
+                      {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
+                        <button key={r} type="button" className="btn btn-secondary btn-sm" onClick={() => rateMistake(r)}>
+                          {t(lang, r === 'again' ? 'srsAgain' : r === 'hard' ? 'srsHard' : r === 'good' ? 'srsGood' : 'srsEasy')}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </section>
@@ -745,6 +804,7 @@ export function StudyHub({
                             setActiveMistakeId(item.id)
                             setSrsSolved(false)
                             setSrsHint(false)
+                            setSrsRevealed(false)
                             setSrsStatus('')
                           }}
                         >

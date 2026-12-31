@@ -360,6 +360,73 @@ export const multiMovePuzzles: readonly MultiMovePuzzle[] = [
 
 export type RushMode = 'rush3' | 'rush5' | 'survival' | 'streak'
 const RUSH_BEST_KEY = 'gambit-rush-best:v1'
+const CHALLENGE_HISTORY_KEY = 'gambit-challenge-history:v1'
+const MAX_CHALLENGE_HISTORY = 30
+
+export interface ChallengeRunRecord {
+  id: string
+  mode: RushMode
+  score: number
+  strikes: number
+  failedPuzzleIds: string[]
+  at: number
+}
+
+export function formatChallengeModeLabel(mode: RushMode, lang: 'vi' | 'en'): string {
+  switch (mode) {
+    case 'rush3':
+      return lang === 'vi' ? 'Rush 3 phút' : 'Rush 3m'
+    case 'rush5':
+      return lang === 'vi' ? 'Rush 5 phút' : 'Rush 5m'
+    case 'survival':
+      return 'Survival'
+    case 'streak':
+      return lang === 'vi' ? 'Chuỗi thắng' : 'Streak'
+  }
+}
+
+export function loadChallengeHistory(storage: Storage = appStorage): ChallengeRunRecord[] {
+  try {
+    const raw = storage.getItem(CHALLENGE_HISTORY_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is ChallengeRunRecord => {
+        if (!item || typeof item !== 'object') return false
+        const r = item as Partial<ChallengeRunRecord>
+        return (
+          typeof r.id === 'string' &&
+          (r.mode === 'rush3' || r.mode === 'rush5' || r.mode === 'survival' || r.mode === 'streak') &&
+          typeof r.score === 'number' &&
+          Number.isFinite(r.score) &&
+          typeof r.strikes === 'number' &&
+          Number.isFinite(r.strikes) &&
+          Array.isArray(r.failedPuzzleIds) &&
+          typeof r.at === 'number' &&
+          Number.isFinite(r.at)
+        )
+      })
+      .sort((a, b) => b.at - a.at)
+  } catch {
+    return []
+  }
+}
+
+export function saveChallengeRun(
+  run: ChallengeRunRecord,
+  storage: Storage = appStorage,
+): ChallengeRunRecord[] {
+  const existing = loadChallengeHistory(storage)
+  if (existing.some((item) => item.id === run.id)) return existing
+  const next = [run, ...existing].sort((a, b) => b.at - a.at).slice(0, MAX_CHALLENGE_HISTORY)
+  try {
+    storage.setItem(CHALLENGE_HISTORY_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore storage quota errors.
+  }
+  return next
+}
 
 export function loadRushHighScores(storage: Storage = appStorage): Record<RushMode, number> {
   try {

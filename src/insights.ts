@@ -35,13 +35,13 @@ export function computeSkillProfile(input: SkillProfileInput): SkillMetric[] {
   return [
     {
       id: 'tactics',
-      labelVi: 'Chiến thuật (Câu đố)',
-      labelEn: 'Tactics (Puzzles)',
+      labelVi: 'Chiến thuật (Câu đố thường)',
+      labelEn: 'Tactics (Rated Puzzles)',
       score: input.puzzleAttempts >= 5 ? pct(input.puzzleSolved, input.puzzleAttempts) : null,
       sampleCount: input.puzzleAttempts,
       minSample: 5,
-      detailVi: `${input.puzzleSolved}/${input.puzzleAttempts} lần giải đúng`,
-      detailEn: `${input.puzzleSolved}/${input.puzzleAttempts} solved`,
+      detailVi: `${input.puzzleSolved}/${input.puzzleAttempts} lượt giải đúng (không gồm Rush/Survival/Streak)`,
+      detailEn: `${input.puzzleSolved}/${input.puzzleAttempts} solved (excludes Rush/Survival/Streak)`,
     },
     {
       id: 'games',

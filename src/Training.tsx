@@ -27,14 +27,17 @@ import { getDailyPuzzle, loadIndexedPuzzles } from './puzzleStore'
 import type { AppSettings } from './settings'
 import {
   dailyGoal,
+  formatChallengeModeLabel,
   getTrainingPlan,
   getTrainingStreak,
   loadAttempts,
+  loadChallengeHistory,
   loadPuzzleRating,
   loadRushHighScores,
+  saveChallengeRun,
   saveRushHighScore,
 } from './trainingData'
-import type { RushMode } from './trainingData'
+import type { ChallengeRunRecord, RushMode } from './trainingData'
 import {
   DEFAULT_TRAINING_FILTERS,
   countActiveFilters,
@@ -193,7 +196,9 @@ export function Training({
   const [rushQueue, setRushQueue] = useState<PackPuzzle[]>([])
   const [rushFailed, setRushFailed] = useState<PackPuzzle[]>([])
   const [rushHigh, setRushHigh] = useState(() => loadRushHighScores())
+  const [challengeHistory, setChallengeHistory] = useState<ChallengeRunRecord[]>(() => loadChallengeHistory())
   const rushDeadlineRef = useRef<number | null>(null)
+  const runSavedRef = useRef<string | null>(null)
 
   const sessionIdRef = useRef<string>(createAttemptId())
   const attemptIdRef = useRef<string>(createAttemptId())
@@ -527,8 +532,22 @@ export function Training({
           })
         }
       }
+      if (runSavedRef.current) {
+        const savedId = runSavedRef.current
+        runSavedRef.current = null
+        setChallengeHistory(
+          saveChallengeRun({
+            id: savedId,
+            mode: activeChallengeMode,
+            score: rushScore,
+            strikes: rushStrikes,
+            failedPuzzleIds: rushFailed.map((f) => f.id),
+            at: Date.now(),
+          }),
+        )
+      }
     }
-  }, [activeChallengeMode, mode, rushActive, rushFailed, rushFinished, rushScore])
+  }, [activeChallengeMode, mode, rushActive, rushFailed, rushFinished, rushScore, rushStrikes])
 
   const effectiveStep = replayStep !== null ? replayStep : step
   const currentPos = useMemo(() => {
@@ -806,6 +825,7 @@ export function Training({
     const totalSec = duration === 'rush3' ? 180 : 300
     setRushTime(totalSec)
     rushDeadlineRef.current = nextMode === 'rush' ? Date.now() + totalSec * 1000 : null
+    runSavedRef.current = createAttemptId()
     setRushActive(true)
   }
 
@@ -1047,9 +1067,25 @@ export function Training({
                 </button>
               )}
               {rushActive && rushPuzzle && (
-                <p className="muted-text" style={{ fontSize: '0.82rem' }}>
-                  {lang === 'vi' ? 'Tìm nước đi đúng nhanh nhất có thể.' : 'Find the winning move as fast as you can.'}
-                </p>
+                <div className="field" style={{ gap: '0.4rem' }}>
+                  <p className="muted-text" style={{ fontSize: '0.82rem' }}>
+                    {lang === 'vi'
+                      ? 'Tìm nước đi đúng nhanh nhất có thể. Đổi tab chế độ hoặc rời trang sẽ hủy lượt đang chạy.'
+                      : 'Find the winning move as fast as you can. Switching tabs or leaving the page ends this run.'}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ alignSelf: 'start' }}
+                    onClick={() => {
+                      rushDeadlineRef.current = null
+                      setRushActive(false)
+                      setRushFinished(true)
+                    }}
+                  >
+                    {lang === 'vi' ? 'Dừng lượt' : 'End run'}
+                  </button>
+                </div>
               )}
               {rushFinished && rushFailed.length > 0 && (
                 <div className="field">
@@ -1069,6 +1105,25 @@ export function Training({
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+              {challengeHistory.length > 0 && (
+                <div className="field" style={{ gap: '0.3rem', marginTop: '0.25rem' }}>
+                  <span className="stat-label">{lang === 'vi' ? 'Lịch sử lượt gần đây' : 'Recent challenge runs'}</span>
+                  <ul className="list-stack" style={{ maxHeight: '160px', overflowY: 'auto' }}>
+                    {challengeHistory.slice(0, 6).map((run) => (
+                      <li key={run.id} className="kv-row" style={{ fontSize: '0.76rem' }}>
+                        <span>
+                          <strong>{formatChallengeModeLabel(run.mode, lang)}</strong> ·{' '}
+                          <span className="mono">{run.score}</span> {lang === 'vi' ? 'điểm' : 'pts'} ·{' '}
+                          <span className="mono">{run.strikes}</span> {lang === 'vi' ? 'lỗi' : 'strikes'}
+                        </span>
+                        <span className="subtle-text mono">
+                          {new Date(run.at).toLocaleDateString(lang === 'vi' ? 'vi-VN' : 'en-US')}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

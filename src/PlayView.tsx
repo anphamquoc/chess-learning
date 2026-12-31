@@ -212,6 +212,17 @@ export function PlayView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [clockRunning, notation.length, onGoToPly, visiblePly])
 
+  const hintSan = useMemo(() => {
+    if (!hintMove || replayPly !== null) return null
+    try {
+      const clone = new Chess(position.fen())
+      const played = clone.move(hintMove)
+      return played?.san ?? null
+    } catch {
+      return null
+    }
+  }, [hintMove, position, replayPly])
+
   const arrows: BoardArrow[] = hintMove && replayPly === null
     ? [{ from: hintMove.from, to: hintMove.to, color: '#58a6ff' }]
     : []
@@ -707,7 +718,13 @@ export function PlayView({
               className="btn btn-secondary btn-sm"
               disabled={loading || game.moves.length === 0 || (botTurn && !isOver)}
               onClick={onUndo}
-              title={t(lang, 'undoMove')}
+              title={
+                game.mode === 'bot'
+                  ? lang === 'vi'
+                    ? 'Đi lại (rút cả nước bạn và phản hồi của bot)'
+                    : 'Undo (reverts both your move and the bot reply)'
+                  : t(lang, 'undoMove')
+              }
             >
               <IconUndo size={15} />
               {t(lang, 'undoMove')}
@@ -773,8 +790,7 @@ export function PlayView({
               <span className="subtle-text">
                 {t(lang, 'hintResult')}{' '}
                 <strong className="mono">
-                  {hintMove.from} → {hintMove.to}
-                  {hintMove.promotion ?? ''}
+                  {hintSan ? `${hintSan} (${hintMove.from} → ${hintMove.to}${hintMove.promotion ?? ''})` : `${hintMove.from} → ${hintMove.to}${hintMove.promotion ?? ''}`}
                 </strong>
               </span>
             </div>
@@ -957,7 +973,16 @@ export function PlayView({
                 </div>
               )}
               {saveState === 'saving' && <span className="subtle-text">{t(lang, 'savingLocally')}</span>}
-              {saveState === 'saved' && <span className="subtle-text">{t(lang, 'savedOnDevice')}</span>}
+              {saveState === 'saved' && (
+                <span className="subtle-text">
+                  {t(lang, 'savedOnDevice')}{' '}
+                  <span style={{ fontSize: '0.72rem' }}>
+                    {lang === 'vi'
+                      ? '(ván đấu lưu ở IndexedDB · đồng bộ đám mây trong Cài đặt)'
+                      : '(games stored in IndexedDB · cloud sync in Settings)'}
+                  </span>
+                </span>
+              )}
             </div>
           )}
         </aside>
