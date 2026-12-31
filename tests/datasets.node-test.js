@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createDatasetsHandler } from '../api/datasets.js'
 import { buildV5Release, processLichessRow } from '../scripts/puzzles-etl.mjs'
-import { fastVerifyV5Release, publishV5Release, rollbackLatestPointer } from '../scripts/r2-publish.mjs'
+import { configureBucketCors, fastVerifyV5Release, publishV5Release, rollbackLatestPointer } from '../scripts/r2-publish.mjs'
 
 const ACCESS_TOKEN = 'test-access-token-1234567890-abcdef'
 const ENV = {
@@ -203,4 +203,29 @@ test('datasets API proxies allowlisted shard bytes via GET action=shard with aut
   assert.equal(ok.headers.get('x-gambit-shard-sha256'), SAMPLE_MANIFEST.shards[0].sha256)
   const body = Buffer.from(await ok.arrayBuffer())
   assert.equal(body.byteLength, payloadBytes.byteLength)
+})
+
+test('configureBucketCors sends signed S3 PutBucketCors XML with allowed origins and GET/HEAD', async () => {
+  let capturedUrl = ''
+  let capturedInit = null
+  const res = await configureBucketCors({
+    accountId: ENV.R2_ACCOUNT_ID,
+    bucket: ENV.R2_BUCKET,
+    accessKeyId: ENV.R2_ACCESS_KEY_ID,
+    secretAccessKey: ENV.R2_SECRET_ACCESS_KEY,
+    fetchImpl: async (url, init) => {
+      capturedUrl = String(url)
+      capturedInit = init
+      return new Response('', { status: 200 })
+    },
+  })
+  assert.equal(res.ok, true)
+  assert.equal(capturedUrl, `https://${ENV.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${ENV.R2_BUCKET}?cors`)
+  assert.equal(capturedInit.method, 'PUT')
+  assert.ok(capturedInit.headers['content-md5'])
+  assert.match(capturedInit.headers.authorization, /^AWS4-HMAC-SHA256 /)
+  const xml = Buffer.from(capturedInit.body).toString('utf8')
+  assert.ok(xml.includes('<AllowedOrigin>https://chess-learning-azure.vercel.app</AllowedOrigin>'))
+  assert.ok(xml.includes('<AllowedMethod>GET</AllowedMethod>'))
+  assert.ok(xml.includes('<AllowedMethod>HEAD</AllowedMethod>'))
 })

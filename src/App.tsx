@@ -853,10 +853,11 @@ export function App() {
           />
         )}
 
-        {screen === 'repertoire' && <Repertoire settings={settings} games={games} />}
+        {screen === 'repertoire' && <Repertoire key={`rep-${dataVersion}`} settings={settings} games={games} />}
 
         {screen === 'notebook' && (
           <Notebook
+            key={`notebook-${dataVersion}`}
             settings={settings}
             user={authUser}
             onPlayFromFen={handlePlayFromFen}

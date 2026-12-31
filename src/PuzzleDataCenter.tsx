@@ -76,6 +76,7 @@ interface PuzzleDataCenterProps {
   open: boolean
   lang: Language
   pool: readonly PackPuzzle[]
+  catalogLoading?: boolean
   user?: AuthUser | null
   onOpenAuth?: () => void
   solvedCount: number
@@ -92,6 +93,7 @@ export function PuzzleDataCenter({
   open,
   lang,
   pool,
+  catalogLoading = false,
   user = null,
   onOpenAuth,
   solvedCount,
@@ -106,6 +108,8 @@ export function PuzzleDataCenter({
   const [tab, setTab] = useState<DataCenterTab>('installed')
   const [installedPacks, setInstalledPacks] = useState<InstalledPackRecord[]>([])
   const [jobs, setJobs] = useState<DownloadJobRecord[]>([])
+  const [metaStatus, setMetaStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [metaError, setMetaError] = useState('')
   const [storageEst, setStorageEst] = useState<{ usageBytes: number | null; quotaBytes: number | null; persisted: boolean | null }>({
     usageBytes: null,
     quotaBytes: null,
@@ -150,10 +154,18 @@ export function PuzzleDataCenter({
   } | null>(null)
 
   async function refreshMeta() {
-    const [packs, dlJobs, est] = await Promise.all([loadInstalledPacks(), loadDownloadJobs(), getStorageEstimate()])
-    setInstalledPacks(packs)
-    setJobs(dlJobs)
-    setStorageEst(est)
+    setMetaStatus('loading')
+    try {
+      const [packs, dlJobs, est] = await Promise.all([loadInstalledPacks(), loadDownloadJobs(), getStorageEstimate()])
+      setInstalledPacks(packs)
+      setJobs(dlJobs)
+      setStorageEst(est)
+      setMetaError('')
+      setMetaStatus('ready')
+    } catch (err) {
+      setMetaError(err instanceof Error ? err.message : lang === 'vi' ? 'Không thể đọc bộ nhớ IndexedDB.' : 'Unable to read IndexedDB storage.')
+      setMetaStatus('error')
+    }
   }
 
   useEffect(() => {
@@ -172,6 +184,7 @@ export function PuzzleDataCenter({
   const totalDownloadedBytes = installedPacks.reduce((sum, p) => sum + (p.compressedBytes || 0), 0)
   const totalDecodedBytes = installedPacks.reduce((sum, p) => sum + (p.decodedBytes || 0), 0)
   const totalInstalledShards = installedPacks.reduce((sum, p) => sum + p.installedShardIds.length, 0)
+  const isLoadingCatalog = catalogLoading || metaStatus === 'loading'
 
   async function runTextImport(raw: string) {
     try {
@@ -443,10 +456,23 @@ export function PuzzleDataCenter({
         <div className="panel-body" style={{ maxHeight: '68vh', overflowY: 'auto' }}>
           {tab === 'installed' && (
             <>
+              {metaStatus === 'error' && (
+                <div className="status-alert" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span>{metaError}</span>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refreshMeta()}>
+                    {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                  </button>
+                </div>
+              )}
+              {isLoadingCatalog && (
+                <div className="subtle-text" role="status" style={{ fontSize: '0.8rem' }}>
+                  {lang === 'vi' ? 'Đang đọc kho dữ liệu IndexedDB…' : 'Loading IndexedDB catalog…'}
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.5rem' }}>
                 <div className="stat-card">
                   <span className="stat-label">{lang === 'vi' ? 'Đã cài (duy nhất)' : 'Installed unique'}</span>
-                  <strong className="mono">{pool.length}</strong>
+                  <strong className="mono">{isLoadingCatalog ? '…' : pool.length.toLocaleString()}</strong>
                 </div>
                 <div className="stat-card">
                   <span className="stat-label">{lang === 'vi' ? 'Đã giải độc lập' : 'Indep. solved'}</span>
@@ -462,38 +488,46 @@ export function PuzzleDataCenter({
                 </div>
                 <div className="stat-card">
                   <span className="stat-label">{lang === 'vi' ? 'Đã tải (R2)' : 'Downloaded (R2)'}</span>
-                  <strong className="mono">{formatBytes(totalDownloadedBytes)}</strong>
+                  <strong className="mono">{isLoadingCatalog ? '…' : formatBytes(totalDownloadedBytes)}</strong>
                   <span className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
-                    {totalInstalledShards} {totalInstalledShards === 1 ? 'shard' : 'shards'}
+                    {isLoadingCatalog ? '…' : `${totalInstalledShards} ${totalInstalledShards === 1 ? 'shard' : 'shards'}`}
                   </span>
                 </div>
                 <div className="stat-card">
                   <span className="stat-label">{lang === 'vi' ? 'Bộ nhớ đệm (IndexedDB)' : 'Browser cache (IndexedDB)'}</span>
                   <strong className="mono">
-                    {storageEst.usageBytes !== null ? formatBytes(storageEst.usageBytes) : formatBytes(totalDecodedBytes)}
+                    {isLoadingCatalog
+                      ? '…'
+                      : storageEst.usageBytes !== null
+                        ? formatBytes(storageEst.usageBytes)
+                        : formatBytes(totalDecodedBytes)}
                   </strong>
                   <span className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
-                    {storageEst.usageBytes !== null && storageEst.quotaBytes !== null
-                      ? `${formatBytes(totalDecodedBytes)} raw / ${formatBytes(storageEst.quotaBytes)} quota`
-                      : `${formatBytes(totalDecodedBytes)} raw`}
+                    {isLoadingCatalog
+                      ? '…'
+                      : storageEst.usageBytes !== null && storageEst.quotaBytes !== null
+                        ? `${formatBytes(totalDecodedBytes)} raw / ${formatBytes(storageEst.quotaBytes)} quota`
+                        : `${formatBytes(totalDecodedBytes)} raw`}
                   </span>
                 </div>
               </div>
-              <div className="subtle-text" style={{ fontSize: '0.8rem' }}>
-                {lang === 'vi' ? 'Trạng thái nguồn dữ liệu đang hoạt động:' : 'Active dataset sources:'}{' '}
-                {Object.entries(sourceBreakdown)
-                  .map(([src, cnt]) => {
-                    const label =
-                      src === 'curated'
-                        ? lang === 'vi' ? 'Curated cục bộ' : 'Local curated'
-                        : src === 'lichess'
-                          ? lang === 'vi' ? 'R2 đã cache' : 'Cached R2'
-                          : src
-                    return `${label}: ${cnt.toLocaleString()}`
-                  })
-                  .join(' · ')}
-              </div>
-              {manifest && (
+              {!isLoadingCatalog && (
+                <div className="subtle-text" style={{ fontSize: '0.8rem' }}>
+                  {lang === 'vi' ? 'Trạng thái nguồn dữ liệu đang hoạt động:' : 'Active dataset sources:'}{' '}
+                  {Object.entries(sourceBreakdown)
+                    .map(([src, cnt]) => {
+                      const label =
+                        src === 'curated'
+                          ? lang === 'vi' ? 'Curated cục bộ' : 'Local curated'
+                          : src === 'lichess'
+                            ? lang === 'vi' ? 'R2 đã cache' : 'Cached R2'
+                            : src
+                      return `${label}: ${cnt.toLocaleString()}`
+                    })
+                    .join(' · ')}
+                </div>
+              )}
+              {!isLoadingCatalog && manifest && (
                 <div className="subtle-text" style={{ fontSize: '0.8rem' }}>
                   {lang === 'vi'
                     ? `Manifest trên server (${manifest.releaseId}): ${manifest.totalUnique.toLocaleString()} câu có thể tải thêm (${totalInstalledShards > 0 ? `đã cache ${totalInstalledShards} mảnh` : 'chưa tải mảnh nào'}).`

@@ -14,5 +14,5 @@ export default tseslint.config(
     files: ['api/**/*.js', 'scripts/**/*.mjs', 'vite.config.ts', 'playwright.config.ts'],
     languageOptions: { globals: globals.node },
   },
-  { files: ['e2e/**/*.ts'], languageOptions: { globals: globals.browser } },
+  { files: ['e2e/**/*.ts'], languageOptions: { globals: { ...globals.browser, ...globals.node } } },
 )

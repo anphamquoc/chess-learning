@@ -1690,6 +1690,7 @@ export function Training({
         open={libraryOpen}
         lang={lang}
         pool={pool}
+        catalogLoading={catalogState === 'seed_loading'}
         user={user}
         onOpenAuth={onOpenAuth}
         solvedCount={solvedIds.size}

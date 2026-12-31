@@ -340,6 +340,7 @@ export function Review({
     if (game.moves.length === 0) return
     const request = ++generation.current
     const total = game.moves.length
+    const fullGameDepth = Math.min(10, Math.max(6, depth))
     setError('')
     setFullProgress({ current: 0, total })
     try {
@@ -350,7 +351,7 @@ export function Review({
       for (let i = 0; i <= total; i += 1) {
         if (request !== generation.current) return
         setFullProgress({ current: Math.min(i + 1, total), total })
-        evals.push(await worker.search({ fen: startFen, moves: uciMoves.slice(0, i), depth: 9 }))
+        evals.push(await worker.search({ fen: startFen, moves: uciMoves.slice(0, i), depth: fullGameDepth }))
       }
       const batch: Record<number, SavedReview> = {}
       for (let i = 0; i < total; i += 1) {
@@ -524,7 +525,7 @@ export function Review({
               onClick={() => void analyzeFullGame()}
             >
               <IconSparkles size={15} />
-              {t(lang, 'analyzeFullGame')}
+              {`${t(lang, 'analyzeFullGame')} (D${Math.min(10, Math.max(6, depth))} · PV1)`}
             </button>
           )}
           {fullProgress !== null && (
