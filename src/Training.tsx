@@ -28,7 +28,6 @@ import type { AppSettings } from './settings'
 import {
   dailyGoal,
   formatChallengeModeLabel,
-  getTrainingPlan,
   getTrainingStreak,
   loadAttempts,
   loadChallengeHistory,
@@ -285,16 +284,40 @@ export function Training({
         // Ignore.
       }
       const currentSets = deriveLearnerSetsFromProgress()
+      const crossModeSeen = new Set<string>(currentSets.attempted)
+      const crossModeFailed = new Set<string>(currentSets.failed)
+      for (const m of loadMistakes()) {
+        if (m.puzzleId) {
+          crossModeSeen.add(m.puzzleId)
+          crossModeFailed.add(m.puzzleId)
+        }
+      }
+      for (const run of loadChallengeHistory()) {
+        for (const pid of run.failedPuzzleIds) {
+          crossModeSeen.add(pid)
+          crossModeFailed.add(pid)
+        }
+      }
       const activeFilters = initialTheme ? { ...loadTrainingFilters(), themeIds: [initialTheme] } : loadTrainingFilters()
       const nextList = filterPuzzles(loaded, activeFilters, {
         favorites: currentSets.favorites,
         solved: currentSets.solved,
-        failed: currentSets.failed,
-        attempted: currentSets.attempted,
+        failed: crossModeFailed,
+        attempted: crossModeSeen,
+        srsSeenIds: crossModeSeen,
       })
       const picked =
-        restored ??
-        pickNextFromFiltered(nextList, loadPuzzleRating(), activeFilters.rating, new Set(), currentSets.attempted)
+        restored && (activeFilters.status !== 'unseen' || !crossModeSeen.has(restored.id))
+          ? restored
+          : pickNextFromFiltered(
+              nextList,
+              loadPuzzleRating(),
+              activeFilters.rating,
+              new Set(),
+              crossModeSeen,
+              undefined,
+              activeFilters.status,
+            )
       if (picked) {
         setActive(picked)
         setStep(0)
@@ -323,9 +346,51 @@ export function Training({
     }
   }, [active])
 
+  const { srsPuzzleIds, dueSrsPuzzleIds } = useMemo(() => {
+    void attemptVersion
+    const now = Date.now()
+    const all = new Set<string>()
+    const due = new Set<string>()
+    for (const m of loadMistakes()) {
+      if (!m.puzzleId) continue
+      all.add(m.puzzleId)
+      if (!m.mastered && m.dueAt <= now) due.add(m.puzzleId)
+    }
+    return { srsPuzzleIds: all, dueSrsPuzzleIds: due }
+  }, [attemptVersion])
+
+  const challengeFailedIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const run of challengeHistory) {
+      for (const pid of run.failedPuzzleIds) set.add(pid)
+    }
+    for (const fp of rushFailed) set.add(fp.id)
+    return set
+  }, [challengeHistory, rushFailed])
+
+  const effectiveAttemptedIds = useMemo(() => {
+    const set = new Set<string>(attemptedIds)
+    for (const id of srsPuzzleIds) set.add(id)
+    for (const id of challengeFailedIds) set.add(id)
+    return set
+  }, [attemptedIds, challengeFailedIds, srsPuzzleIds])
+
+  const effectiveFailedIds = useMemo(() => {
+    const set = new Set<string>(failedIds)
+    for (const id of srsPuzzleIds) set.add(id)
+    for (const id of challengeFailedIds) set.add(id)
+    return set
+  }, [challengeFailedIds, failedIds, srsPuzzleIds])
+
   const learnerState = useMemo(
-    () => ({ favorites, solved: solvedIds, failed: failedIds, attempted: attemptedIds }),
-    [attemptedIds, failedIds, favorites, solvedIds],
+    () => ({
+      favorites,
+      solved: solvedIds,
+      failed: effectiveFailedIds,
+      attempted: effectiveAttemptedIds,
+      srsSeenIds: srsPuzzleIds,
+    }),
+    [effectiveAttemptedIds, effectiveFailedIds, favorites, solvedIds, srsPuzzleIds],
   )
 
   const matchingPool = useMemo(() => filterPuzzles(pool, filters, learnerState), [filters, learnerState, pool])
@@ -340,12 +405,12 @@ export function Training({
   const unattemptedRemoteInBand = useMemo(() => {
     let count = 0
     for (const p of matchingPool) {
-      if ((p.packIds?.length ?? 0) > 0 && !attemptedIds.has(p.id) && p.rating >= targetBand.min && p.rating <= targetBand.max) {
+      if ((p.packIds?.length ?? 0) > 0 && !effectiveAttemptedIds.has(p.id) && p.rating >= targetBand.min && p.rating <= targetBand.max) {
         count += 1
       }
     }
     return count
-  }, [attemptedIds, matchingPool, targetBand.max, targetBand.min])
+  }, [effectiveAttemptedIds, matchingPool, targetBand.max, targetBand.min])
 
   useEffect(() => {
     autoAbortRef.current?.abort()
@@ -437,16 +502,6 @@ export function Training({
     return computeDailyPuzzleSummary()
   }, [attemptVersion])
 
-  const dueSrsPuzzleIds = useMemo(() => {
-    void attemptVersion
-    const now = Date.now()
-    const set = new Set<string>()
-    for (const m of loadMistakes()) {
-      if (!m.mastered && m.dueAt <= now && m.puzzleId) set.add(m.puzzleId)
-    }
-    return set
-  }, [attemptVersion])
-
   const activeHistory = useMemo(() => {
     void attemptVersion
     return active ? getPuzzleAttemptHistory(active.id) : []
@@ -488,7 +543,6 @@ export function Training({
     }
   }, [attemptVersion])
 
-  const plan = useMemo(() => getTrainingPlan(attempts), [attempts])
   const streak = useMemo(() => getTrainingStreak(attempts), [attempts])
 
   // Monotonic elapsed timer for active rated puzzle (freezes immediately when solved/revealed/skipped)
@@ -545,6 +599,7 @@ export function Training({
             at: Date.now(),
           }),
         )
+        setAttemptVersion((v) => v + 1)
       }
     }
   }, [activeChallengeMode, mode, rushActive, rushFailed, rushFinished, rushScore, rushStrikes])
@@ -619,7 +674,15 @@ export function Training({
     const nextSeen = new Set(baseSeen)
     if (active) nextSeen.add(active.id)
     const filtered = filterPuzzles(pool, nextFilters, learnerState)
-    const picked = pickNextFromFiltered(filtered, rating, nextFilters.rating, nextSeen, attemptedIds, dueSrsPuzzleIds)
+    const picked = pickNextFromFiltered(
+      filtered,
+      rating,
+      nextFilters.rating,
+      nextSeen,
+      effectiveAttemptedIds,
+      nextFilters.status === 'unseen' ? undefined : dueSrsPuzzleIds,
+      nextFilters.status,
+    )
     beginNewPuzzle(picked, nextSeen)
   }
 
@@ -1462,10 +1525,10 @@ export function Training({
                   )}
 
                   <div className="progress-track">
-                    <div className="progress-fill" style={{ width: `${Math.min(100, (plan.solvedToday / dailyGoal) * 100)}%` }} />
+                    <div className="progress-fill" style={{ width: `${Math.min(100, (dailySummary.uniqueSolvedToday / dailyGoal) * 100)}%` }} />
                   </div>
                   <span className="subtle-text mono">
-                    {plan.solvedToday}/{dailyGoal} {t(lang, 'solvedToday')}
+                    {formatDailyGoalText(dailySummary, lang)}
                   </span>
                 </div>
                 <div className="action-strip">
@@ -1562,9 +1625,9 @@ export function Training({
                   onChange={(e) => setDraftFilters((d) => ({ ...d, status: e.target.value as AttemptStatus }))}
                 >
                   <option value="all">{lang === 'vi' ? 'Tất cả' : 'All'}</option>
-                  <option value="unseen">{lang === 'vi' ? 'Chưa từng gặp (Unseen)' : 'Unseen (never attempted)'}</option>
+                  <option value="unseen">{lang === 'vi' ? 'Chưa từng gặp (tất cả chế độ)' : 'Unseen (all modes)'}</option>
                   <option value="unsolved">{lang === 'vi' ? 'Chưa giải độc lập' : 'Unsolved independently'}</option>
-                  <option value="incorrect">{lang === 'vi' ? 'Đã làm sai' : 'Incorrect'} ({failedIds.size})</option>
+                  <option value="incorrect">{lang === 'vi' ? 'Đã làm sai' : 'Incorrect'} ({effectiveFailedIds.size})</option>
                   <option value="favorite">{lang === 'vi' ? 'Yêu thích' : 'Favorites'} ({favorites.size})</option>
                   <option value="completed">{lang === 'vi' ? 'Đã giải độc lập' : 'Solved independently'} ({solvedIds.size})</option>
                 </select>

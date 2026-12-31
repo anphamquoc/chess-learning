@@ -224,7 +224,7 @@ test('daily puzzle counter stays consistent across Training and Dashboard', asyn
   )
 
   await page.goto('/#/training')
-  await expect(page.getByText('0/3 câu duy nhất hôm nay (0 lượt)')).toBeVisible()
+  await expect(page.getByText('0/3 câu duy nhất hôm nay (0 lượt)').first()).toBeVisible()
 
   // Try standard back-rank / curated mate moves until solved cleanly on the initial puzzle
   await page.getByRole('button', { name: 'Chủ đề:' }).click()
@@ -234,8 +234,8 @@ test('daily puzzle counter stays consistent across Training and Dashboard', asyn
   await square(page, 'a1').click()
   await square(page, 'a8').click()
   await expect(page.getByText('Hoàn thành · Chính xác!')).toBeVisible({ timeout: 8_000 })
-  await expect(page.getByText('1/3 câu duy nhất hôm nay (1 lượt)')).toBeVisible()
+  await expect(page.getByText('1/3 câu duy nhất hôm nay (1 lượt)').first()).toBeVisible()
 
   await page.getByRole('button', { name: 'Tổng quan' }).click()
-  await expect(page.getByText('1/3 câu duy nhất hôm nay (1 lượt)')).toBeVisible()
+  await expect(page.getByText('1/3 câu duy nhất hôm nay (1 lượt)').first()).toBeVisible()
 })

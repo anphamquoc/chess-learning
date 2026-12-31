@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js'
 import { useEffect, useMemo, useState } from 'react'
+import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import { createGame, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput } from './chess'
@@ -75,7 +76,15 @@ function readSavedLines() {
   }
 }
 
-export function Repertoire({ settings, games }: { settings: AppSettings; games: GameRecord[] }) {
+export function Repertoire({
+  settings,
+  games,
+  user = null,
+}: {
+  settings: AppSettings
+  games: GameRecord[]
+  user?: AuthUser | null
+}) {
   const lang = settings.language
   const [tab, setTab] = useState<RepTab>('explore')
   const [saved, setSaved] = useState(readSavedLines)
@@ -252,7 +261,15 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
       setLineId(id)
       setName(trimmed)
       setSaveError('')
-      setMessage(t(lang, 'lineSaved'))
+      setMessage(
+        user
+          ? lang === 'vi'
+            ? 'Đã lưu biến khai cuộc & đồng bộ PostgreSQL'
+            : 'Opening line saved & synced to PostgreSQL'
+          : lang === 'vi'
+            ? 'Chế độ khách · Chỉ lưu tạm trong phiên (đăng nhập để đồng bộ SQL)'
+            : 'Guest mode · Session memory only — sign in to sync',
+      )
       setSaved(readSavedLines())
     } catch {
       setSaveError(t(lang, 'saveError'))
@@ -383,10 +400,23 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <section className="panel">
               <div className="toolbar-row">
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  aria-label={t(lang, 'flipBoard')}
+                  title={t(lang, 'flipBoard')}
+                  onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+                >
                   <IconFlip size={14} />
                 </button>
-                <button type="button" className="btn btn-secondary btn-sm" disabled={!moves.length} onClick={() => edit(moves.slice(0, -1))}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  aria-label={t(lang, 'undoMove')}
+                  title={t(lang, 'undoMove')}
+                  disabled={!moves.length}
+                  onClick={() => edit(moves.slice(0, -1))}
+                >
                   <IconUndo size={14} />
                 </button>
                 <button type="button" className="btn btn-secondary btn-sm" disabled={!moves.length && !name} onClick={reset}>
@@ -394,7 +424,13 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
                   {t(lang, 'newLine')}
                 </button>
                 {moves.length > 0 && (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copyPgn()}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-label={t(lang, 'copyPgn')}
+                    title={t(lang, 'copyPgn')}
+                    onClick={() => void copyPgn()}
+                  >
                     {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
                   </button>
                 )}

@@ -73,4 +73,40 @@ describe('trainingFilters model', () => {
     saveTrainingFilters(custom, store)
     expect(loadTrainingFilters(store)).toEqual(custom)
   })
+
+  it('excludes Survival/SRS-seen puzzles from Unseen filter and never lets SRS priority override Unseen', () => {
+    const stateWithSrs: LearnerFilterState = {
+      favorites: new Set(),
+      solved: new Set(['p1']),
+      failed: new Set(),
+      attempted: new Set(['p1']),
+      srsSeenIds: new Set(['p2']),
+    }
+
+    const unseen = filterPuzzles(
+      samplePool,
+      { ...DEFAULT_TRAINING_FILTERS, status: 'unseen' },
+      stateWithSrs,
+    )
+    expect(unseen.map((p) => p.id)).toEqual(['p3'])
+
+    const incorrect = filterPuzzles(
+      samplePool,
+      { ...DEFAULT_TRAINING_FILTERS, status: 'incorrect' },
+      stateWithSrs,
+    )
+    expect(incorrect.map((p) => p.id)).toEqual(['p2'])
+
+    // Even if caller passes a due SRS id inside candidates, status='unseen' ignores SRS priority
+    const picked = pickNextFromFiltered(
+      [samplePool[1], samplePool[2]],
+      1200,
+      { kind: 'adaptive' },
+      new Set(),
+      new Set(['p2']),
+      new Set(['p2']),
+      'unseen',
+    )
+    expect(picked?.id).toBe('p3')
+  })
 })

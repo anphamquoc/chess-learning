@@ -49,6 +49,7 @@ export interface LearnerFilterState {
   solved: Set<string>
   failed: Set<string>
   attempted?: Set<string>
+  srsSeenIds?: Set<string>
 }
 
 export const DEFAULT_TRAINING_FILTERS: TrainingFilters = {
@@ -97,13 +98,19 @@ export function filterPuzzles(
 ): PackPuzzle[] {
   if (!isRatingRangeValid(filters.rating)) return []
   const attempted = learnerState.attempted ?? new Set<string>([...learnerState.solved, ...learnerState.failed])
+  const srsSeen = learnerState.srsSeenIds ?? new Set<string>()
 
   return pool.filter((p) => {
-    if (filters.status === 'unseen' && (attempted.has(p.id) || learnerState.solved.has(p.id) || learnerState.failed.has(p.id))) return false
+    if (
+      filters.status === 'unseen' &&
+      (attempted.has(p.id) || learnerState.solved.has(p.id) || learnerState.failed.has(p.id) || srsSeen.has(p.id))
+    ) {
+      return false
+    }
     if (filters.status === 'unsolved' && learnerState.solved.has(p.id)) return false
     if (filters.status === 'completed' && !learnerState.solved.has(p.id)) return false
     if (filters.status === 'favorite' && !learnerState.favorites.has(p.id)) return false
-    if (filters.status === 'incorrect' && !learnerState.failed.has(p.id)) return false
+    if (filters.status === 'incorrect' && !learnerState.failed.has(p.id) && !srsSeen.has(p.id)) return false
 
     if (filters.lengthFilter === 'one' && p.line.length !== 1) return false
     if (filters.lengthFilter === 'multi' && p.line.length <= 1) return false
@@ -143,11 +150,12 @@ export function pickNextFromFiltered(
   excludeIds: Set<string>,
   attemptedIds?: Set<string>,
   dueSrsIds?: Set<string>,
+  statusFilter?: AttemptStatus,
 ): PackPuzzle | null {
   if (!filtered.length) return null
   const fresh = filtered.filter((p) => !excludeIds.has(p.id))
   const candidates = fresh.length ? fresh : filtered
-  const dueSrs = dueSrsIds ? candidates.filter((p) => dueSrsIds.has(p.id)) : []
+  const dueSrs = statusFilter !== 'unseen' && dueSrsIds ? candidates.filter((p) => dueSrsIds.has(p.id)) : []
   const unseen = attemptedIds ? candidates.filter((p) => !attemptedIds.has(p.id)) : []
   const source = dueSrs.length ? dueSrs : unseen.length ? unseen : candidates
 

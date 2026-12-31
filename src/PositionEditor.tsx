@@ -12,6 +12,29 @@ type SavedPosition = { id: string; name: string; fen: string; updatedAt: number 
 
 const POS_KEY = 'gambit-positions:v1:'
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+const pieceNamesEn: Record<PieceSymbol, string> = {
+  p: 'pawn',
+  n: 'knight',
+  b: 'bishop',
+  r: 'rook',
+  q: 'queen',
+  k: 'king',
+}
+const pieceNamesVi: Record<PieceSymbol, string> = {
+  p: 'tốt',
+  n: 'mã',
+  b: 'tượng',
+  r: 'xe',
+  q: 'hậu',
+  k: 'vua',
+}
+
+function editorPieceName(color: Color, type: PieceSymbol, lang: 'vi' | 'en'): string {
+  return lang === 'vi'
+    ? `${pieceNamesVi[type]} ${color === 'w' ? 'trắng' : 'đen'}`
+    : `${color === 'w' ? 'white' : 'black'} ${pieceNamesEn[type]}`
+}
+
 const files = 'abcdefgh'
 const palettePieces: Array<{ color: Color; type: PieceSymbol }> = [
   { color: 'w', type: 'k' },
@@ -206,7 +229,11 @@ export function PositionEditor({
                           <button
                             type="button"
                             className={`board-square ${isDark ? 'board-square--dark' : 'board-square--light'}`}
-                            aria-label={sq}
+                            aria-label={
+                              lang === 'vi'
+                                ? `Ô ${sq}, ${piece ? editorPieceName(piece.color, piece.type, 'vi') : 'trống'}`
+                                : `${sq}, ${piece ? editorPieceName(piece.color, piece.type, 'en') : 'empty'}`
+                            }
                             onClick={() => clickSquare(r, c)}
                           >
                             {settings.showCoordinates && displayCol === 0 && (
@@ -239,7 +266,11 @@ export function PositionEditor({
                   type="button"
                   className="palette-btn"
                   aria-pressed={active}
-                  aria-label={`${p.color === 'w' ? 'White' : 'Black'} ${p.type}`}
+                  aria-label={
+                    lang === 'vi'
+                      ? `Chọn ${editorPieceName(p.color, p.type, 'vi')}`
+                      : `Select ${editorPieceName(p.color, p.type, 'en')}`
+                  }
                   onClick={() => setTool({ kind: 'piece', color: p.color, type: p.type })}
                 >
                   <PieceSvg type={p.type} color={p.color} />
@@ -250,7 +281,7 @@ export function PositionEditor({
               type="button"
               className="palette-btn"
               aria-pressed={tool.kind === 'erase'}
-              aria-label="Eraser"
+              aria-label={lang === 'vi' ? 'Xóa quân' : 'Eraser'}
               onClick={() => setTool({ kind: 'erase' })}
             >
               <IconX size={18} />
@@ -276,6 +307,8 @@ export function PositionEditor({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                aria-label={t(lang, 'flipBoard')}
+                title={t(lang, 'flipBoard')}
                 onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
               >
                 <IconFlip size={14} />
@@ -329,7 +362,10 @@ export function PositionEditor({
                     className="input mono"
                     style={{ fontSize: '0.75rem' }}
                     value={fenDraft}
-                    onChange={(e) => setFenDraft(e.target.value)}
+                    onChange={(e) => {
+                      setFenDraft(e.target.value)
+                      if (status) setStatus('')
+                    }}
                   />
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => applyFen(fenDraft)}>
                     {t(lang, 'loadFen')}
@@ -338,8 +374,8 @@ export function PositionEditor({
                     type="button"
                     className="btn btn-ghost btn-icon"
                     onClick={() => void copyFen()}
-                    aria-label={t(lang, 'copyPgn')}
-                    title="Copy FEN"
+                    aria-label={lang === 'vi' ? 'Sao chép FEN' : 'Copy FEN'}
+                    title={lang === 'vi' ? 'Sao chép FEN' : 'Copy FEN'}
                   >
                     {copied ? <IconCheck size={15} /> : <IconCopy size={15} />}
                   </button>

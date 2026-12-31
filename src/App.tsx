@@ -853,7 +853,7 @@ export function App() {
           />
         )}
 
-        {screen === 'repertoire' && <Repertoire key={`rep-${dataVersion}`} settings={settings} games={games} />}
+        {screen === 'repertoire' && <Repertoire key={`rep-${dataVersion}`} settings={settings} games={games} user={authUser} />}
 
         {screen === 'notebook' && (
           <Notebook
