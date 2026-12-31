@@ -13,17 +13,20 @@ import type { AppSettings } from './settings'
 export function Notebook({
   settings,
   user = null,
+  hydrating = false,
   onPlayFromFen,
   onAnalyzeFen,
 }: {
   settings: AppSettings
   user?: AuthUser | null
+  hydrating?: boolean
   onPlayFromFen: (fen: string) => void
   onAnalyzeFen: (fen: string) => void
 }) {
   const lang = settings.language
   const [syncMeta, setSyncMeta] = useState<ProgressSyncMeta>(() => getProgressSyncMeta())
   useEffect(() => subscribeProgressSyncMeta(setSyncMeta), [])
+  const isLoadingNotes = hydrating || syncMeta.state === 'loading'
   const [notes, setNotes] = useState<ChessNote[]>(() => loadNotes())
   const [selectedId, setSelectedId] = useState<string | null>(() => loadNotes()[0]?.id ?? null)
   const [query, setQuery] = useState('')
@@ -130,13 +133,15 @@ export function Notebook({
           <p className="page-subtitle">
             {t(lang, 'notebookSubtitle')}{' '}
             <span className="badge badge-draw" style={{ marginInlineStart: '0.35rem', fontSize: '0.7rem' }}>
-              {user
-                ? syncMeta.state === 'error'
-                  ? lang === 'vi' ? 'PostgreSQL lỗi đồng bộ' : 'PostgreSQL sync error'
-                  : syncMeta.state === 'saving' || syncMeta.pendingCount > 0
-                    ? lang === 'vi' ? 'Đang đồng bộ PostgreSQL…' : 'Syncing to PostgreSQL…'
-                    : lang === 'vi' ? 'Đồng bộ PostgreSQL' : 'Synced via PostgreSQL'
-                : lang === 'vi' ? 'Chế độ khách (RAM phiên)' : 'Guest (session RAM)'}
+              {isLoadingNotes
+                ? lang === 'vi' ? 'Đang tải ghi chú…' : 'Loading notes…'
+                : user
+                  ? syncMeta.state === 'error'
+                    ? lang === 'vi' ? 'PostgreSQL lỗi đồng bộ' : 'PostgreSQL sync error'
+                    : syncMeta.state === 'saving' || syncMeta.pendingCount > 0
+                      ? lang === 'vi' ? 'Đang đồng bộ PostgreSQL…' : 'Syncing to PostgreSQL…'
+                      : lang === 'vi' ? 'Đồng bộ PostgreSQL' : 'Synced via PostgreSQL'
+                  : lang === 'vi' ? 'Chế độ khách (RAM phiên)' : 'Guest (session RAM)'}
             </span>
           </p>
         </div>
@@ -159,7 +164,11 @@ export function Notebook({
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            {filtered.length === 0 ? (
+            {isLoadingNotes ? (
+              <p className="muted-text" role="status">
+                {lang === 'vi' ? 'Đang tải ghi chú…' : 'Loading notes…'}
+              </p>
+            ) : filtered.length === 0 ? (
               <p className="muted-text">{t(lang, 'noNotesYet')}</p>
             ) : (
               <ul className="list-stack">

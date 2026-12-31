@@ -695,6 +695,20 @@ export function StudyHub({
                 </div>
                 <div className="panel-body">
                   {srsStatus && <p className={srsSolved ? 'status-ok' : 'status-alert'} role="status">{srsStatus}</p>}
+                  {srsHint && !srsSolved && !srsRevealed && srsBest && (
+                    <p className="subtle-text" role="status" style={{ fontSize: '0.78rem' }}>
+                      {lang === 'vi'
+                        ? `Gợi ý: chú ý quân cờ tại ô ${srsBest.from}.`
+                        : `Hint: look at the piece on ${srsBest.from}.`}
+                    </p>
+                  )}
+                  {srsRevealed && !srsSolved && srsBest && (
+                    <p className="subtle-text mono" role="status" style={{ fontSize: '0.78rem' }}>
+                      {lang === 'vi'
+                        ? `Đáp án: ${srsBest.from} → ${srsBest.to}${srsBest.promotion ?? ''}`
+                        : `Answer: ${srsBest.from} → ${srsBest.to}${srsBest.promotion ?? ''}`}
+                    </p>
+                  )}
                   {srsFeedback && <p className="subtle-text" role="status" style={{ fontSize: '0.78rem' }}>{srsFeedback}</p>}
                   <div className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
                     {lang === 'vi'

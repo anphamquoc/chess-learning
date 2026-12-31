@@ -109,6 +109,7 @@ export function App() {
   const [analysisFen, setAnalysisFen] = useState<string | undefined>(undefined)
   const [trainingTheme, setTrainingTheme] = useState<string | undefined>(undefined)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+  const [authHydrating, setAuthHydrating] = useState(true)
   const [authOpen, setAuthOpen] = useState(false)
   const [syncMeta, setSyncMeta] = useState<ProgressSyncMeta>(() => getProgressSyncMeta())
   const [dataVersion, setDataVersion] = useState(0)
@@ -135,25 +136,32 @@ export function App() {
   useEffect(() => {
     const unsub = subscribeProgressSyncMeta(setSyncMeta)
     void loadFullOpeningBook()
-    void fetchCurrentUser().then(async ({ user }) => {
-      setAuthUser(user)
-      if (user) {
-        setProgressSyncEnabled(true)
-        await hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
-        setSettings(loadSettings())
-        setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
-        setDataVersion((v) => v + 1)
-      } else {
-        setProgressSyncEnabled(false)
-      }
-    })
+    void fetchCurrentUser()
+      .then(async ({ user }) => {
+        if (user) {
+          setProgressSyncEnabled(true)
+          await hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
+          setSettings(loadSettings())
+          setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
+          setAuthUser(user)
+          setDataVersion((v) => v + 1)
+        } else {
+          setAuthUser(null)
+          setProgressSyncEnabled(false)
+        }
+      })
+      .finally(() => {
+        setAuthHydrating(false)
+      })
     return unsub
   }, [])
 
   useEffect(() => {
     applySettingsToDom(settings)
-    saveSettings(settings)
-  }, [settings])
+    if (!authHydrating) {
+      saveSettings(settings)
+    }
+  }, [authHydrating, settings])
 
   useEffect(() => {
     function onHashChange() {
@@ -500,31 +508,35 @@ export function App() {
   ]
 
   const syncState = syncMeta.state
-  const syncDotState = authUser ? syncState : 'guest'
+  const syncDotState = authHydrating ? 'loading' : authUser ? syncState : 'guest'
   const syncedTime = syncMeta.lastSyncedAt
     ? new Intl.DateTimeFormat(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' }).format(
         new Date(syncMeta.lastSyncedAt),
       )
     : ''
-  const syncLabel = authUser
-    ? syncState === 'saving' || syncMeta.pendingCount > 0
-      ? lang === 'vi'
-        ? `Đang lưu ${Math.max(1, syncMeta.pendingCount)} thay đổi…`
-        : `Saving ${Math.max(1, syncMeta.pendingCount)} change(s)…`
-      : syncState === 'loading'
+  const syncLabel = authHydrating
+    ? lang === 'vi'
+      ? 'Đang khôi phục phiên…'
+      : 'Restoring session…'
+    : authUser
+      ? syncState === 'saving' || syncMeta.pendingCount > 0
         ? lang === 'vi'
-          ? 'Đang tải SQL…'
-          : 'Loading SQL…'
-        : syncState === 'error'
+          ? `Đang lưu ${Math.max(1, syncMeta.pendingCount)} thay đổi…`
+          : `Saving ${Math.max(1, syncMeta.pendingCount)} change(s)…`
+        : syncState === 'loading'
           ? lang === 'vi'
-            ? `Lỗi đồng bộ SQL${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
-            : `SQL sync error${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
-          : lang === 'vi'
-            ? `PostgreSQL đã đồng bộ${syncedTime ? ` · ${syncedTime}` : ''}`
-            : `PostgreSQL synced${syncedTime ? ` · ${syncedTime}` : ''}`
-    : lang === 'vi'
-      ? 'Chế độ khách (tạm RAM)'
-      : 'Guest mode (memory only)'
+            ? 'Đang tải SQL…'
+            : 'Loading SQL…'
+          : syncState === 'error'
+            ? lang === 'vi'
+              ? `Lỗi đồng bộ SQL${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
+              : `SQL sync error${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
+            : lang === 'vi'
+              ? `PostgreSQL đã đồng bộ${syncedTime ? ` · ${syncedTime}` : ''}`
+              : `PostgreSQL synced${syncedTime ? ` · ${syncedTime}` : ''}`
+      : lang === 'vi'
+        ? 'Chế độ khách (tạm RAM)'
+        : 'Guest mode (memory only)'
   const accountInitial = authUser ? (authUser.displayName || authUser.email || '?').trim().charAt(0).toUpperCase() : ''
 
   return (
@@ -835,6 +847,7 @@ export function App() {
             key={`train-${dataVersion}`}
             settings={settings}
             user={authUser}
+            hydrating={authHydrating}
             onOpenAuth={() => setAuthOpen(true)}
             focusMode={focusMode}
             initialTheme={trainingTheme}
@@ -860,6 +873,7 @@ export function App() {
             key={`notebook-${dataVersion}`}
             settings={settings}
             user={authUser}
+            hydrating={authHydrating}
             onPlayFromFen={handlePlayFromFen}
             onAnalyzeFen={handleAnalyzeFen}
           />
@@ -908,13 +922,18 @@ export function App() {
         lang={lang}
         onClose={() => setAuthOpen(false)}
         onAuthenticated={(user) => {
+          setAuthHydrating(true)
           setAuthUser(user)
           setProgressSyncEnabled(true)
-          void hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true })).then(() => {
-            setSettings(loadSettings())
-            setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
-            setDataVersion((v) => v + 1)
-          })
+          void hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
+            .then(() => {
+              setSettings(loadSettings())
+              setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
+              setDataVersion((v) => v + 1)
+            })
+            .finally(() => {
+              setAuthHydrating(false)
+            })
         }}
       />
 

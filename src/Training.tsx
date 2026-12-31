@@ -113,6 +113,7 @@ function ratingFromSelectValue(val: string): RatingFilter {
 export function Training({
   settings,
   user = null,
+  hydrating = false,
   onOpenAuth,
   focusMode = false,
   initialTheme,
@@ -122,6 +123,7 @@ export function Training({
 }: {
   settings: AppSettings
   user?: AuthUser | null
+  hydrating?: boolean
   onOpenAuth?: () => void
   focusMode?: boolean
   initialTheme?: string
@@ -307,7 +309,7 @@ export function Training({
         srsSeenIds: crossModeSeen,
       })
       const picked =
-        restored && (activeFilters.status !== 'unseen' || !crossModeSeen.has(restored.id))
+        restored && nextList.some((p) => p.id === restored.id)
           ? restored
           : pickNextFromFiltered(
               nextList,
@@ -399,6 +401,49 @@ export function Training({
     [draftFilters, learnerState, pool],
   )
   const activeFilterCount = countActiveFilters(filters)
+
+  const isInitializing = hydrating || catalogState === 'seed_loading'
+
+  // Ensure the initially displayed puzzle always satisfies all restored/active filters after hydration
+  useEffect(() => {
+    if (isInitializing || mode !== 'rated' || userInteractedRef.current || solved) return
+    const activeValid = active ? matchingPool.some((p) => p.id === active.id) : false
+    if (activeValid) return
+    const picked = pickNextFromFiltered(
+      matchingPool,
+      rating,
+      filters.rating,
+      new Set(),
+      effectiveAttemptedIds,
+      filters.status === 'unseen' ? undefined : dueSrsPuzzleIds,
+      filters.status,
+    )
+    if (picked?.id !== active?.id) {
+      setActive(picked)
+      setStep(0)
+      setReplayStep(null)
+      setSolved(false)
+      setTerminalOutcome(null)
+      setWrongMoves(0)
+      setHintLevel(0)
+      setStatus('')
+      attemptIdRef.current = createAttemptId()
+      attemptStartRef.current = Date.now()
+      movesUciRef.current = []
+      finalizedRef.current = false
+    }
+  }, [
+    active,
+    dueSrsPuzzleIds,
+    effectiveAttemptedIds,
+    filters.rating,
+    filters.status,
+    isInitializing,
+    matchingPool,
+    mode,
+    rating,
+    solved,
+  ])
 
   const wantsLichess = !filters.sourceFilter || filters.sourceFilter === 'all' || filters.sourceFilter === 'lichess'
   const targetBand = useMemo(() => resolveTargetRatingBand(rating, filters.rating), [filters.rating, rating])
@@ -1331,7 +1376,11 @@ export function Training({
 
               <div className="training-toolbar-meta">
                 <span className="mono" aria-live="polite">
-                  {matchingPool.length} {lang === 'vi' ? 'phù hợp' : 'matches'}
+                  {isInitializing
+                    ? lang === 'vi'
+                      ? 'Đang tải…'
+                      : 'Loading…'
+                    : `${matchingPool.length} ${lang === 'vi' ? 'phù hợp' : 'matches'}`}
                 </span>
                 {activeFilterCount > 0 && (
                   <button
