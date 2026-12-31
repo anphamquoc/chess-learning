@@ -8,8 +8,20 @@ import { buildPosition, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput, Square } from './chess'
 import { createEngine, localizeEngineError } from './engine'
 import type { EngineLine, EngineResult } from './engine'
+import { validateFenWithReason } from './fenValidation'
 import { t } from './i18n'
-import { IconChevronLeft, IconChevronRight, IconFlip, IconPlay, IconRefresh, IconSparkles, IconUndo, IconX } from './Icons'
+import {
+  IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
+  IconCopy,
+  IconFlip,
+  IconPlay,
+  IconRefresh,
+  IconSparkles,
+  IconUndo,
+  IconX,
+} from './Icons'
 import { upsertMistake } from './mistakes'
 import { pinPersonalPuzzle } from './puzzleStore'
 import { detectOpening } from './openings'
@@ -23,6 +35,7 @@ import {
   estimatePerformanceRating,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
+  formatEngineScore,
   formatUciPvToSan,
   moveClassMeta,
 } from './reviewInsights'
@@ -38,13 +51,6 @@ function whiteCp(score: EngineResult['score'] | undefined, turn: Color): number 
     return whiteMate >= 0 ? 1000 : -1000
   }
   return turn === 'w' ? score.value : -score.value
-}
-
-function formatScore(score: EngineResult['score'] | undefined, turn: Color): string {
-  if (!score) return '—'
-  const whiteScore = turn === 'w' ? score.value : -score.value
-  const sign = whiteScore > 0 ? '+' : ''
-  return score.kind === 'mate' ? `${sign}M${whiteScore}` : `${sign}${(whiteScore / 100).toFixed(2)}`
 }
 
 function whiteWinPct(cp: number | null): number {
@@ -98,6 +104,8 @@ export function Review({
   const [sandboxBaseFen, setSandboxBaseFen] = useState(startSandboxFen)
   const [sandboxMoves, setSandboxMoves] = useState<MoveInput[]>([])
   const [sandboxFenInput, setSandboxFenInput] = useState(startSandboxFen)
+  const [sandboxFenError, setSandboxFenError] = useState('')
+  const [sandboxFenCopied, setSandboxFenCopied] = useState(false)
   const [sandboxResult, setSandboxResult] = useState<EngineResult | null>(null)
   const [sandboxBusy, setSandboxBusy] = useState(false)
   const [liveAnalysis, setLiveAnalysis] = useState(false)
@@ -108,6 +116,7 @@ export function Review({
 
   const engine = useRef<ReturnType<typeof createEngine> | null>(null)
   const generation = useRef(0)
+  const threatGeneration = useRef(0)
 
   const livePosition = useMemo(() => buildPosition(game), [game])
   const notation = useMemo(() => livePosition.history(), [livePosition])
@@ -398,24 +407,40 @@ export function Review({
   }
 
   function applySandboxFen() {
+    const checked = validateFenWithReason(sandboxFenInput, lang)
+    if (!checked.ok || !checked.fen) {
+      setSandboxFenError(checked.error ?? t(lang, 'invalidFen'))
+      return
+    }
+    threatGeneration.current += 1
+    setSandboxBaseFen(checked.fen)
+    setSandboxMoves([])
+    setSandboxFenInput(checked.fen)
+    setSandboxResult(null)
+    setSandboxFenError('')
+    setError('')
+    setThreatArrow(null)
+  }
+
+  async function copySandboxFen() {
     try {
-      const c = new Chess(sandboxFenInput.trim())
-      setSandboxBaseFen(c.fen())
-      setSandboxMoves([])
-      setSandboxResult(null)
-      setError('')
+      await navigator.clipboard.writeText(sandboxPos.fen())
+      setSandboxFenCopied(true)
+      window.setTimeout(() => setSandboxFenCopied(false), 1500)
     } catch {
-      setError(t(lang, 'invalidFen'))
+      // Ignore clipboard restrictions.
     }
   }
 
   async function showThreats() {
     if (threatArrow) {
+      threatGeneration.current += 1
       setThreatArrow(null)
       return
     }
     const cur = mode === 'sandbox' ? sandboxPos : position
     if (cur.isCheck()) return
+    const reqId = ++threatGeneration.current
     const parts = cur.fen().split(' ')
     parts[1] = parts[1] === 'w' ? 'b' : 'w'
     parts[3] = '-'
@@ -423,6 +448,7 @@ export function Review({
     try {
       const worker = (engine.current ??= createEngine())
       const res = await worker.search({ fen: flippedFen, depth: 8 })
+      if (reqId !== threatGeneration.current) return
       const mv = res.bestMove ? fromUci(res.bestMove) : null
       if (mv) setThreatArrow({ from: mv.from, to: mv.to, color: '#f85149' })
     } catch {
@@ -475,13 +501,34 @@ export function Review({
   const classLabel = (cls: MoveClass) =>
     lang === 'vi' ? moveClassMeta[cls].labelVi : moveClassMeta[cls].labelEn
 
-  const scoreLabel = activeResult ? formatScore(activeResult.score, activeTurn) : '—'
+  const scoreLabel = activeResult ? formatEngineScore(activeResult.score, activeTurn) : '—'
   const whiteAdv = currentWhiteCp === null || currentWhiteCp >= 0
   const pvLines: EngineLine[] = activeResult?.lines?.length
     ? activeResult.lines
     : activeResult?.pv?.length
     ? [{ multipv: 1, score: activeResult.score, depth: activeResult.depth, pv: activeResult.pv }]
     : []
+  const sandboxStatusLabel = sandboxPos.isCheckmate()
+    ? lang === 'vi'
+      ? 'Chiếu hết.'
+      : 'Checkmate.'
+    : sandboxPos.isStalemate()
+      ? lang === 'vi'
+        ? 'Hòa cờ (hết nước đi).'
+        : 'Draw (stalemate).'
+      : sandboxPos.isInsufficientMaterial()
+        ? lang === 'vi'
+          ? 'Hòa cờ (không đủ lực lượng).'
+          : 'Draw (insufficient material).'
+        : sandboxPos.isThreefoldRepetition()
+          ? lang === 'vi'
+            ? 'Hòa cờ (lặp lại thế cờ 3 lần).'
+            : 'Draw (threefold repetition).'
+          : sandboxPos.isDraw()
+            ? lang === 'vi'
+              ? 'Hòa cờ.'
+              : 'Draw.'
+            : ''
 
   return (
     <div className="page-container">
@@ -495,7 +542,11 @@ export function Review({
                 role="tab"
                 className="tab-btn"
                 aria-selected={mode === 'review'}
-                onClick={() => setMode('review')}
+                onClick={() => {
+                  threatGeneration.current += 1
+                  setThreatArrow(null)
+                  setMode('review')
+                }}
               >
                 {t(lang, 'gameReviewMode')}
               </button>
@@ -504,7 +555,11 @@ export function Review({
                 role="tab"
                 className="tab-btn"
                 aria-selected={mode === 'sandbox'}
-                onClick={() => setMode('sandbox')}
+                onClick={() => {
+                  threatGeneration.current += 1
+                  setThreatArrow(null)
+                  setMode('sandbox')
+                }}
               >
                 {t(lang, 'freeAnalysis')}
               </button>
@@ -560,6 +615,8 @@ export function Review({
             interactive={mode === 'sandbox' ? !sandboxPos.isGameOver() : retrying}
             onMove={(move) => {
               if (mode === 'sandbox') {
+                threatGeneration.current += 1
+                setThreatArrow(null)
                 setSandboxMoves((prev) => [...prev, move])
                 setSandboxResult(null)
               } else {
@@ -643,6 +700,8 @@ export function Review({
                   aria-label={t(lang, 'undoMove')}
                   title={t(lang, 'undoMove')}
                   onClick={() => {
+                    threatGeneration.current += 1
+                    setThreatArrow(null)
                     setSandboxMoves((prev) => prev.slice(0, -1))
                     setSandboxResult(null)
                   }}
@@ -655,6 +714,8 @@ export function Review({
                   aria-label={t(lang, 'resetPosition')}
                   title={t(lang, 'resetPosition')}
                   onClick={() => {
+                    threatGeneration.current += 1
+                    setThreatArrow(null)
                     setSandboxMoves([])
                     setSandboxResult(null)
                   }}
@@ -724,6 +785,9 @@ export function Review({
           </div>
 
           <div className="panel-body">
+            <p className="subtle-text" style={{ fontSize: '0.72rem', margin: 0 }}>
+              {t(lang, 'engineScopeHint')}
+            </p>
             {error && (
               <div className="status-alert" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <span>{error}</span>
@@ -740,30 +804,68 @@ export function Review({
 
             {mode === 'sandbox' && (
               <>
-                <div style={{ display: 'flex', gap: '0.4rem' }}>
-                  <input
-                    className="input mono"
-                    style={{ fontSize: '0.75rem' }}
-                    value={sandboxFenInput}
-                    onChange={(e) => setSandboxFenInput(e.target.value)}
-                    placeholder="FEN…"
-                  />
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={applySandboxFen}>
-                    {t(lang, 'loadFen')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={!sandboxMoves.length}
-                    onClick={() => {
-                      const id = Math.random().toString(36).slice(2, 8)
-                      const label = sandboxPos.history().slice(0, 4).join(' ') || `Var ${branches.length + 1}`
-                      setBranches((prev) => [...prev, { id, name: label, moves: [...sandboxMoves] }])
-                    }}
-                  >
-                    {t(lang, 'saveBranch')}
-                  </button>
+                <label className="field">
+                  {t(lang, 'inputFenLabel')}
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <input
+                      className="input mono"
+                      style={{ fontSize: '0.75rem' }}
+                      value={sandboxFenInput}
+                      onChange={(e) => {
+                        setSandboxFenInput(e.target.value)
+                        if (sandboxFenError) setSandboxFenError('')
+                      }}
+                      placeholder="FEN…"
+                    />
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={applySandboxFen}>
+                      {t(lang, 'loadFen')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!sandboxMoves.length}
+                      onClick={() => {
+                        const id = Math.random().toString(36).slice(2, 8)
+                        const label = sandboxPos.history().slice(0, 4).join(' ') || `Var ${branches.length + 1}`
+                        setBranches((prev) => [...prev, { id, name: label, moves: [...sandboxMoves] }])
+                      }}
+                    >
+                      {t(lang, 'saveBranch')}
+                    </button>
+                  </div>
+                </label>
+                {sandboxFenError && (
+                  <p className="status-alert" role="alert" style={{ margin: 0 }}>
+                    {sandboxFenError}
+                  </p>
+                )}
+                <div className="field">
+                  <span>{t(lang, 'currentFenLabel')}</span>
+                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                    <code
+                      className="subtle-text mono"
+                      data-testid="sandbox-current-fen"
+                      style={{ wordBreak: 'break-all', fontSize: '0.72rem', flex: 1 }}
+                    >
+                      {sandboxPos.fen()}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void copySandboxFen()}
+                      aria-label={t(lang, 'copyCurrentFen')}
+                      title={t(lang, 'copyCurrentFen')}
+                    >
+                      {sandboxFenCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                      {sandboxFenCopied ? t(lang, 'copied') : t(lang, 'copyCurrentFen')}
+                    </button>
+                  </div>
                 </div>
+                {sandboxStatusLabel && (
+                  <p className="status-ok" role="status" style={{ margin: 0 }}>
+                    {sandboxStatusLabel}
+                  </p>
+                )}
                 {branches.length > 0 && (
                   <div className="field">
                     <span>{t(lang, 'branchesLabel')}</span>
@@ -774,6 +876,8 @@ export function Review({
                           type="button"
                           className="chip mono"
                           onClick={() => {
+                            threatGeneration.current += 1
+                            setThreatArrow(null)
                             setSandboxMoves(br.moves)
                             setSandboxResult(null)
                           }}
@@ -810,13 +914,15 @@ export function Review({
                       disabled={!firstMove}
                       onClick={() => {
                         if (firstMove) {
+                          threatGeneration.current += 1
+                          setThreatArrow(null)
                           setSandboxMoves((prev) => [...prev, firstMove])
                           setSandboxResult(null)
                         }
                       }}
                     >
                       <strong style={{ color: 'var(--accent)' }}>
-                        {formatScore(line.score, activeTurn)}
+                        {formatEngineScore(line.score, activeTurn)}
                       </strong>
                       <span>{sanLine}</span>
                     </button>
@@ -824,7 +930,13 @@ export function Review({
                 })}
                 {activeResult && (
                   <div className="subtle-text mono" style={{ fontSize: '0.68rem', paddingTop: '0.2rem' }}>
-                    Stockfish.js 19.0.2 · D{activeResult.depth ?? depth} · PV{pvLines.length}
+                    {t(lang, 'viewingResultLabel')}: Stockfish.js 19.0.2 · D{activeResult.depth ?? depth} · PV{pvLines.length}
+                    {((activeResult.depth ?? depth) !== depth || pvLines.length !== multiPv) && (
+                      <span>
+                        {' '}
+                        ({lang === 'vi' ? 'đang chọn' : 'selected'}: D{depth} · PV{multiPv})
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -865,7 +977,7 @@ export function Review({
                     className="accuracy-box"
                     title={
                       summary.whiteElo !== null
-                        ? `${REVIEW_METHOD_VERSION} · ${summary.wNonBookCount} non-book moves · depth ${depth}`
+                        ? `${REVIEW_METHOD_VERSION} · ${summary.wNonBookCount} non-book moves`
                         : lang === 'vi'
                           ? `Cần tối thiểu ${MIN_PERFORMANCE_SAMPLE} nước ngoài lý thuyết để ước lượng rating (hiện có ${summary.wNonBookCount})`
                           : `Requires at least ${MIN_PERFORMANCE_SAMPLE} non-book moves for rating estimate (${summary.wNonBookCount} analyzed)`
@@ -887,7 +999,7 @@ export function Review({
                     className="accuracy-box"
                     title={
                       summary.blackElo !== null
-                        ? `${REVIEW_METHOD_VERSION} · ${summary.bNonBookCount} non-book moves · depth ${depth}`
+                        ? `${REVIEW_METHOD_VERSION} · ${summary.bNonBookCount} non-book moves`
                         : lang === 'vi'
                           ? `Cần tối thiểu ${MIN_PERFORMANCE_SAMPLE} nước ngoài lý thuyết để ước lượng rating (hiện có ${summary.bNonBookCount})`
                           : `Requires at least ${MIN_PERFORMANCE_SAMPLE} non-book moves for rating estimate (${summary.bNonBookCount} analyzed)`

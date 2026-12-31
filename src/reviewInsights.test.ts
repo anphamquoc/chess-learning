@@ -10,6 +10,7 @@ import {
   estimatePerformanceRating,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
+  formatEngineScore,
   formatUciPvToSan,
 } from './reviewInsights'
 
@@ -119,5 +120,35 @@ describe('review insights', () => {
       lang: 'vi',
     })
     expect(text).toContain('Ra8#')
+  })
+
+  it('formats centipawn and mate scores with correct sign placement', () => {
+    expect(formatEngineScore({ kind: 'cp', value: 29 }, 'w')).toBe('+0.29')
+    expect(formatEngineScore({ kind: 'cp', value: -29 }, 'w')).toBe('-0.29')
+    expect(formatEngineScore({ kind: 'cp', value: 0 }, 'w')).toBe('0.00')
+    expect(formatEngineScore({ kind: 'cp', value: 50 }, 'b')).toBe('-0.50')
+    expect(formatEngineScore({ kind: 'mate', value: 3 }, 'w')).toBe('+M3')
+    expect(formatEngineScore({ kind: 'mate', value: -3 }, 'w')).toBe('-M3')
+    expect(formatEngineScore({ kind: 'mate', value: 2 }, 'b')).toBe('-M2')
+    expect(formatEngineScore({ kind: 'mate', value: -2 }, 'b')).toBe('+M2')
+    expect(formatEngineScore({ kind: 'mate', value: 0 }, 'w')).toBe('M0')
+    expect(formatEngineScore(undefined, 'w')).toBe('—')
+  })
+
+  it('handles a long 60-ply game across opening, middlegame, and endgame phases', () => {
+    const losses = Array.from({ length: 60 }, (_, ply) => ({
+      ply,
+      lossCp: ply < 20 ? 10 : ply < 40 ? 40 : 25,
+      fenBefore:
+        ply >= 40
+          ? '6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 21'
+          : 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1',
+    }))
+    const phases = computePhaseAccuracy(losses, 60)
+    expect(phases.counts.opening).toBe(20)
+    expect(phases.counts.middlegame).toBe(20)
+    expect(phases.counts.endgame).toBe(20)
+    expect(phases.opening).toBeGreaterThan(phases.middlegame!)
+    expect(phases.endgame).toBeGreaterThan(phases.middlegame!)
   })
 })

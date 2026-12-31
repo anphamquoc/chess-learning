@@ -1,7 +1,31 @@
 import { Chess } from 'chess.js'
 import { describe, expect, it } from 'vitest'
-import { endgameExercises } from './endgames'
+import {
+  endgameExercises,
+  loadCompletedEndgames,
+  loadSelfReportedEndgames,
+  markEndgameCompleted,
+  markEndgameSelfReported,
+} from './endgames'
 import { starterMistakes } from './mistakes'
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>()
+  return {
+    get length() {
+      return map.size
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => {
+      map.delete(key)
+    },
+    setItem: (key, value) => {
+      map.set(key, value)
+    },
+  }
+}
 
 describe('endgame exercises & starter mistakes', () => {
   it('defines only valid legal endgame FEN positions', () => {
@@ -23,5 +47,22 @@ describe('endgame exercises & starter mistakes', () => {
       })
       expect(move.san).toBeTruthy()
     }
+  })
+
+  it('keeps self-reported endgame progress separate from move-verified completion', () => {
+    const storage = createMemoryStorage()
+    markEndgameSelfReported('kq-mate', storage)
+    expect(loadSelfReportedEndgames(storage).has('kq-mate')).toBe(true)
+    expect(loadCompletedEndgames(storage).has('kq-mate')).toBe(false)
+
+    markEndgameCompleted('q-corner-mate', storage)
+    expect(loadCompletedEndgames(storage).has('q-corner-mate')).toBe(true)
+    expect(loadSelfReportedEndgames(storage).has('q-corner-mate')).toBe(false)
+
+    const corner = endgameExercises.find((e) => e.id === 'q-corner-mate')!
+    const pos = new Chess(corner.fen)
+    const mate = pos.move('Qg7')
+    expect(mate.san).toBe('Qg7#')
+    expect(pos.isCheckmate()).toBe(true)
   })
 })

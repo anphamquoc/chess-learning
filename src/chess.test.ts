@@ -213,4 +213,37 @@ describe('local chess games', () => {
     }
     expect(gameOutcome(winTimeout)).toEqual({ winner: 'b', reason: 'timeout' })
   })
+
+  it('round-trips FEN for all four promotion pieces, castling, and en passant', () => {
+    const base: GameRecord = {
+      ...createGame(),
+      startingFen: '7k/P7/8/8/8/8/8/7K w - - 0 1',
+    }
+    for (const promo of ['q', 'r', 'b', 'n'] as const) {
+      expect(playMove(base, { from: 'a7', to: 'a8' })).toBeNull()
+      const next = playMove(base, { from: 'a7', to: 'a8', promotion: promo })
+      expect(next).not.toBeNull()
+      const fen = buildPosition(next!).fen()
+      expect(fen).toBe(`${promo.toUpperCase()}6k/8/8/8/8/8/8/7K b - - 0 1`)
+      if (promo === 'n') {
+        expect(gameOutcome(next!)).toEqual({ winner: null, reason: 'insufficient material' })
+      }
+    }
+
+    const epGame: GameRecord = {
+      ...createGame(),
+      startingFen: '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2',
+    }
+    const afterEp = playMove(epGame, { from: 'e5', to: 'd6' })
+    expect(afterEp).not.toBeNull()
+    expect(buildPosition(afterEp!).fen()).toBe('4k3/8/3P4/8/8/8/8/4K3 b - - 0 2')
+
+    const castleGame: GameRecord = {
+      ...createGame(),
+      startingFen: 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1',
+    }
+    const afterCastle = playMove(castleGame, { from: 'e1', to: 'g1' })
+    expect(afterCastle).not.toBeNull()
+    expect(buildPosition(afterCastle!).fen()).toBe('r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1')
+  })
 })

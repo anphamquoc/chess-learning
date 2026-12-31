@@ -55,6 +55,18 @@ export function classifyReviewedMove(params: {
 }
 
 /**
+ * Formats an engine evaluation from White's perspective.
+ * Guarantees `-M3` (never `M-3`) for negative mate scores.
+ */
+export function formatEngineScore(score: EngineScore | undefined, turn: 'w' | 'b'): string {
+  if (!score) return '—'
+  const whiteScore = turn === 'w' ? score.value : -score.value
+  const sign = whiteScore > 0 ? '+' : whiteScore < 0 ? '-' : ''
+  const abs = Math.abs(whiteScore)
+  return score.kind === 'mate' ? `${sign}M${abs}` : `${sign}${(abs / 100).toFixed(2)}`
+}
+
+/**
  * Internal centipawn-equivalent conversion for loss calculation.
  * Mate scores are clamped to ±1000cp so mate transitions never produce NaN or null.
  */

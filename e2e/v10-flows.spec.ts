@@ -67,10 +67,10 @@ test('PositionEditor exposes full piece/empty accessible names, Flip/Copy FEN la
   const fenInput = page.getByRole('textbox', { name: 'FEN' })
   await fenInput.fill('invalid fen')
   await page.getByRole('button', { name: 'Tải FEN' }).click()
-  await expect(page.getByText('FEN không hợp lệ.')).toBeVisible()
+  await expect(page.getByText(/FEN không hợp lệ/)).toBeVisible()
 
   await fenInput.fill('7k/P7/8/8/8/8/8/7K w - - 0 1')
-  await expect(page.getByText('FEN không hợp lệ.')).toHaveCount(0)
+  await expect(page.getByText(/FEN không hợp lệ/)).toHaveCount(0)
   await page.getByRole('button', { name: 'Tải FEN' }).click()
   await expect(page.getByRole('button', { name: 'Ô a7, tốt trắng' })).toBeVisible()
 })

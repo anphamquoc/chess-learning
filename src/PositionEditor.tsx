@@ -2,6 +2,7 @@ import { Chess, type PieceSymbol, type Square } from 'chess.js'
 import { useMemo, useState } from 'react'
 import { PieceSvg } from './ChessPieces'
 import type { Color } from './chess'
+import { validateFenWithReason } from './fenValidation'
 import { t } from './i18n'
 import { IconCheck, IconCopy, IconFlip, IconPlay, IconRefresh, IconReview, IconTrash, IconX } from './Icons'
 import type { AppSettings } from './settings'
@@ -142,22 +143,22 @@ export function PositionEditor({
   }, [fen])
 
   function applyFen(raw: string) {
-    try {
-      const c = new Chess(raw.trim())
-      const parts = c.fen().split(' ')
-      setGrid(parsePlacement(parts[0]))
-      setTurn(parts[1] === 'b' ? 'b' : 'w')
-      setCastling({
-        K: parts[2].includes('K'),
-        Q: parts[2].includes('Q'),
-        k: parts[2].includes('k'),
-        q: parts[2].includes('q'),
-      })
-      setFenDraft(c.fen())
-      setStatus('')
-    } catch {
-      setStatus(t(lang, 'invalidFen'))
+    const checked = validateFenWithReason(raw, lang)
+    if (!checked.ok || !checked.fen) {
+      setStatus(checked.error ?? t(lang, 'invalidFen'))
+      return
     }
+    const parts = checked.fen.split(' ')
+    setGrid(parsePlacement(parts[0]))
+    setTurn(parts[1] === 'b' ? 'b' : 'w')
+    setCastling({
+      K: parts[2].includes('K'),
+      Q: parts[2].includes('Q'),
+      k: parts[2].includes('k'),
+      q: parts[2].includes('q'),
+    })
+    setFenDraft(checked.fen)
+    setStatus('')
   }
 
   function clickSquare(row: number, col: number) {
