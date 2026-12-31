@@ -1,5 +1,12 @@
 export type ProgressSyncState = 'guest' | 'loading' | 'saving' | 'synced' | 'error'
 
+export interface ProgressSyncMeta {
+  state: ProgressSyncState
+  lastSyncedAt: string | null
+  lastError: string | null
+  pendingCount: number
+}
+
 interface PendingDelta {
   attempts: Map<string, unknown>
   progress: Record<string, unknown>
@@ -31,9 +38,12 @@ const mem = new Map<string, string>()
 let syncEnabled = false
 let hydrating = false
 let syncState: ProgressSyncState = 'guest'
+let lastSyncedAt: string | null = null
+let lastSyncError: string | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let inFlightFlush: Promise<boolean> | null = null
 const listeners = new Set<(state: ProgressSyncState) => void>()
+const metaListeners = new Set<(meta: ProgressSyncMeta) => void>()
 
 function emptyDelta(): PendingDelta {
   return {
@@ -50,23 +60,44 @@ function emptyDelta(): PendingDelta {
 
 let pending = emptyDelta()
 
-function hasPendingChanges(d: PendingDelta): boolean {
+function countPending(d: PendingDelta): number {
   return (
-    d.attempts.size > 0 ||
-    Object.keys(d.progress).length > 0 ||
-    Object.keys(d.ratingLedger).length > 0 ||
-    d.mistakes.size > 0 ||
-    d.deleteMistakeIds.size > 0 ||
-    d.personalPuzzles.size > 0 ||
-    Object.keys(d.setKv).length > 0 ||
-    d.deleteKv.size > 0
+    d.attempts.size +
+    Object.keys(d.progress).length +
+    Object.keys(d.ratingLedger).length +
+    d.mistakes.size +
+    d.deleteMistakeIds.size +
+    d.personalPuzzles.size +
+    Object.keys(d.setKv).length +
+    d.deleteKv.size
   )
 }
 
+function hasPendingChanges(d: PendingDelta): boolean {
+  return countPending(d) > 0
+}
+
+export function getProgressSyncMeta(): ProgressSyncMeta {
+  return {
+    state: syncState,
+    lastSyncedAt,
+    lastError: lastSyncError,
+    pendingCount: countPending(pending),
+  }
+}
+
+function emitMeta(): void {
+  const meta = getProgressSyncMeta()
+  for (const fn of metaListeners) fn(meta)
+}
+
 function setSyncState(next: ProgressSyncState): void {
-  if (syncState === next) return
+  const changed = syncState !== next
   syncState = next
-  for (const fn of listeners) fn(next)
+  if (changed) {
+    for (const fn of listeners) fn(next)
+  }
+  emitMeta()
 }
 
 export function getProgressSyncState(): ProgressSyncState {
@@ -80,8 +111,24 @@ export function subscribeProgressSync(listener: (state: ProgressSyncState) => vo
   }
 }
 
+export function subscribeProgressSyncMeta(listener: (meta: ProgressSyncMeta) => void): () => void {
+  metaListeners.add(listener)
+  return () => {
+    metaListeners.delete(listener)
+  }
+}
+
+export function retryProgressSync(): Promise<boolean> {
+  return flushPendingProgress()
+}
+
 function scheduleFlush(): void {
   if (!syncEnabled || hydrating) return
+  if (syncState !== 'loading') {
+    setSyncState('saving')
+  } else {
+    emitMeta()
+  }
   if (flushTimer !== null) return
   flushTimer = setTimeout(() => {
     flushTimer = null
@@ -188,6 +235,8 @@ export function setProgressSyncEnabled(enabled: boolean): void {
       clearTimeout(flushTimer)
       flushTimer = null
     }
+    lastSyncedAt = null
+    lastSyncError = null
     setSyncState('guest')
   }
 }
@@ -199,6 +248,8 @@ export function clearAppStorage(): void {
   }
   mem.clear()
   pending = emptyDelta()
+  lastSyncError = null
+  if (!syncEnabled) lastSyncedAt = null
   setSyncState(syncEnabled ? 'synced' : 'guest')
 }
 
@@ -238,9 +289,12 @@ export async function flushPendingProgress(options: { keepalive?: boolean } = {}
         ...(options.keepalive ? { keepalive: true } : {}),
       })
       if (!res.ok) throw new Error(`Progress sync failed (${res.status})`)
-      setSyncState('synced')
+      lastSyncedAt = new Date().toISOString()
+      lastSyncError = null
+      setSyncState(hasPendingChanges(pending) ? 'saving' : 'synced')
       return true
-    } catch {
+    } catch (err) {
+      lastSyncError = err instanceof Error ? err.message : 'Progress sync unavailable'
       // Re-queue failed batch so no progress is silently dropped
       for (const [k, v] of batch.attempts) {
         if (!pending.attempts.has(k)) pending.attempts.set(k, v)
@@ -282,6 +336,7 @@ export async function hydrateProgressFromServer(
       credentials: 'same-origin',
     })
     if (!res.ok) {
+      lastSyncError = `Progress load failed (${res.status})`
       setSyncState('error')
       return { ok: false, personalCount: 0 }
     }
@@ -321,9 +376,12 @@ export async function hydrateProgressFromServer(
         }
       }
     }
+    lastSyncedAt = payload.syncedAt ?? new Date().toISOString()
+    lastSyncError = null
     setSyncState('synced')
     return { ok: true, personalCount }
-  } catch {
+  } catch (err) {
+    lastSyncError = err instanceof Error ? err.message : 'Progress load failed'
     setSyncState('error')
     return { ok: false, personalCount: 0 }
   }

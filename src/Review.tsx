@@ -552,6 +552,7 @@ export function Review({
             squareBadges={squareBadges}
             autoQueen={settings.autoQueen}
             showCoordinates={settings.showCoordinates}
+            language={lang}
             interactive={mode === 'sandbox' ? !sandboxPos.isGameOver() : retrying}
             onMove={(move) => {
               if (mode === 'sandbox') {

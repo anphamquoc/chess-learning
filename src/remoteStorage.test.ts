@@ -3,8 +3,10 @@ import {
   appStorage,
   clearAppStorage,
   flushPendingProgress,
+  getProgressSyncMeta,
   hydrateProgressFromServer,
   queuePersonalPuzzleSync,
+  retryProgressSync,
   setProgressSyncEnabled,
 } from './remoteStorage'
 
@@ -79,5 +81,36 @@ describe('remoteStorage (zero-localStorage PostgreSQL sync)', () => {
     // Flushing after hydrate should be a no-op (zero extra POST)
     await flushPendingProgress()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(getProgressSyncMeta().lastSyncedAt).toBeTruthy()
+    expect(getProgressSyncMeta().pendingCount).toBe(0)
+  })
+
+  it('tracks pendingCount, retains failed deltas and error message, and recovers via retryProgressSync', async () => {
+    let shouldFail = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (shouldFail) return new Response('down', { status: 503 })
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }),
+    )
+
+    setProgressSyncEnabled(true)
+    appStorage.setItem('gambit-puzzle-rating:v1', '1280')
+    expect(getProgressSyncMeta().pendingCount).toBe(1)
+    expect(getProgressSyncMeta().state).toBe('saving')
+
+    const failed = await flushPendingProgress()
+    expect(failed).toBe(false)
+    expect(getProgressSyncMeta().state).toBe('error')
+    expect(getProgressSyncMeta().lastError).toContain('503')
+    expect(getProgressSyncMeta().pendingCount).toBe(1)
+
+    shouldFail = false
+    const recovered = await retryProgressSync()
+    expect(recovered).toBe(true)
+    expect(getProgressSyncMeta().state).toBe('synced')
+    expect(getProgressSyncMeta().lastError).toBeNull()
+    expect(getProgressSyncMeta().pendingCount).toBe(0)
   })
 })

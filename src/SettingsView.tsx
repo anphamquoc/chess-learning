@@ -164,6 +164,54 @@ export function Settings({ settings, user = null, onOpenAuth, onChange, onUpdate
       </div>
 
       <GameData embedded language={lang} user={user} onOpenAuth={onOpenAuth} onUpdate={onUpdateGames} />
+
+      <section className="panel" aria-labelledby="data-ownership-heading">
+        <div className="panel-head">
+          <h2 id="data-ownership-heading">
+            {lang === 'vi' ? 'Quyền sở hữu & Đồng bộ dữ liệu' : 'Data Ownership & Sync Matrix'}
+          </h2>
+        </div>
+        <div className="panel-body">
+          <div style={{ overflowX: 'auto' }}>
+            <table className="ownership-table">
+              <thead>
+                <tr>
+                  <th>{lang === 'vi' ? 'Loại dữ liệu' : 'Data Domain'}</th>
+                  <th>{lang === 'vi' ? 'Nơi lưu chính' : 'Primary Store'}</th>
+                  <th>{lang === 'vi' ? 'Quy tắc đồng bộ / xung đột' : 'Sync & Conflict Rule'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>{lang === 'vi' ? 'Ván đấu' : 'Games'}</strong></td>
+                  <td className="mono">{lang === 'vi' ? 'PostgreSQL (/api/sync) + RAM phiên' : 'PostgreSQL (/api/sync) + Session RAM'}</td>
+                  <td>{lang === 'vi' ? 'Merge theo updatedAt, kiểm tra revision chống ghi đè.' : 'Merged by updatedAt with revision guard.'}</td>
+                </tr>
+                <tr>
+                  <td><strong>{lang === 'vi' ? 'Tiến độ câu đố & SRS' : 'Puzzle Progress & SRS'}</strong></td>
+                  <td className="mono">{lang === 'vi' ? 'PostgreSQL (/api/progress)' : 'PostgreSQL (/api/progress)'}</td>
+                  <td>{lang === 'vi' ? 'Idempotent theo attemptId; không cộng điểm Elo hai lần.' : 'Idempotent by attemptId; never double-rates.'}</td>
+                </tr>
+                <tr>
+                  <td><strong>{lang === 'vi' ? 'Sổ tay, Khai cuộc & Cài đặt' : 'Notes, Repertoire & Settings'}</strong></td>
+                  <td className="mono">{lang === 'vi' ? 'PostgreSQL (user_state_kv)' : 'PostgreSQL (user_state_kv)'}</td>
+                  <td>{lang === 'vi' ? 'Tự đồng bộ khi đăng nhập; khách chỉ giữ tạm trong RAM phiên.' : 'Auto-synced when signed in; session RAM for guests.'}</td>
+                </tr>
+                <tr>
+                  <td><strong>{lang === 'vi' ? 'Kho câu đố R2' : 'R2 Puzzle Catalog'}</strong></td>
+                  <td className="mono">{lang === 'vi' ? 'Cloudflare R2 → IndexedDB' : 'Cloudflare R2 → IndexedDB'}</td>
+                  <td>{lang === 'vi' ? 'Cache chỉ đọc, xác thực SHA-256, chạy offline sau khi tải.' : 'Read-only cache, SHA-256 verified, works offline.'}</td>
+                </tr>
+                <tr>
+                  <td><strong>{lang === 'vi' ? 'Sao lưu thủ công' : 'Manual Backups'}</strong></td>
+                  <td className="mono">{lang === 'vi' ? 'File JSON trên máy' : 'Local JSON files'}</td>
+                  <td>{lang === 'vi' ? 'Xem trước số lượng, chọn Gộp/Thay thế, rollback tự động nếu lỗi.' : 'Preview counts, choose Merge/Replace, auto-rollback on error.'}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </div>
   )
 }

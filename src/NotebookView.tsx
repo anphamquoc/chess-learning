@@ -1,22 +1,29 @@
 import { Chess } from 'chess.js'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import { t } from './i18n'
 import { IconPlay, IconPlus, IconReview, IconSearch, IconTrash } from './Icons'
 import { deleteNote, loadNotes, saveNote } from './notebook'
 import type { ChessNote } from './notebook'
+import { getProgressSyncMeta, subscribeProgressSyncMeta } from './remoteStorage'
+import type { ProgressSyncMeta } from './remoteStorage'
 import type { AppSettings } from './settings'
 
 export function Notebook({
   settings,
+  user = null,
   onPlayFromFen,
   onAnalyzeFen,
 }: {
   settings: AppSettings
+  user?: AuthUser | null
   onPlayFromFen: (fen: string) => void
   onAnalyzeFen: (fen: string) => void
 }) {
   const lang = settings.language
+  const [syncMeta, setSyncMeta] = useState<ProgressSyncMeta>(() => getProgressSyncMeta())
+  useEffect(() => subscribeProgressSyncMeta(setSyncMeta), [])
   const [notes, setNotes] = useState<ChessNote[]>(() => loadNotes())
   const [selectedId, setSelectedId] = useState<string | null>(() => loadNotes()[0]?.id ?? null)
   const [query, setQuery] = useState('')
@@ -85,7 +92,24 @@ export function Notebook({
     saveNote(note)
     setNotes(loadNotes())
     setSelectedId(id)
-    setStatus(t(lang, 'savedOnDevice'))
+    const meta = getProgressSyncMeta()
+    setStatus(
+      user
+        ? meta.state === 'error'
+          ? lang === 'vi'
+            ? 'Đã lưu tạm · Lỗi đồng bộ PostgreSQL'
+            : 'Saved in session · PostgreSQL sync error'
+          : meta.state === 'saving' || meta.pendingCount > 0
+            ? lang === 'vi'
+              ? 'Đã lưu · Đang đồng bộ PostgreSQL…'
+              : 'Saved · Syncing to PostgreSQL…'
+            : lang === 'vi'
+              ? 'Đã lưu & đồng bộ PostgreSQL'
+              : 'Saved & synced to PostgreSQL'
+        : lang === 'vi'
+          ? 'Chế độ khách · Chỉ lưu tạm trong phiên (đăng nhập để đồng bộ SQL)'
+          : 'Guest mode · Session memory only — sign in to sync',
+    )
   }
 
   function handleDelete(id: string) {
@@ -103,7 +127,18 @@ export function Notebook({
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">{t(lang, 'notebookTitle')}</h1>
-          <p className="page-subtitle">{t(lang, 'notebookSubtitle')}</p>
+          <p className="page-subtitle">
+            {t(lang, 'notebookSubtitle')}{' '}
+            <span className="badge badge-draw" style={{ marginInlineStart: '0.35rem', fontSize: '0.7rem' }}>
+              {user
+                ? syncMeta.state === 'error'
+                  ? lang === 'vi' ? 'PostgreSQL lỗi đồng bộ' : 'PostgreSQL sync error'
+                  : syncMeta.state === 'saving' || syncMeta.pendingCount > 0
+                    ? lang === 'vi' ? 'Đang đồng bộ PostgreSQL…' : 'Syncing to PostgreSQL…'
+                    : lang === 'vi' ? 'Đồng bộ PostgreSQL' : 'Synced via PostgreSQL'
+                : lang === 'vi' ? 'Chế độ khách (RAM phiên)' : 'Guest (session RAM)'}
+            </span>
+          </p>
         </div>
         <button type="button" className="btn btn-primary btn-sm" onClick={startNew}>
           <IconPlus size={15} />
@@ -189,6 +224,7 @@ export function Notebook({
                     position={previewPos}
                     interactive={false}
                     showCoordinates={settings.showCoordinates}
+                    language={lang}
                     onMove={() => {}}
                   />
                 </div>

@@ -169,3 +169,38 @@ test('datasets API caches manifest in memory across repeated shard presign reque
   assert.equal(r2.status, 200)
   assert.equal(loadCalls, 1)
 })
+
+test('datasets API proxies allowlisted shard bytes via GET action=shard with auth & secret safety', async () => {
+  const payloadBytes = Buffer.alloc(SAMPLE_MANIFEST.shards[0].compressedBytes, 0x1f)
+  const handler = createDatasetsHandler({
+    env: ENV,
+    manifestLoader: async () => SAMPLE_MANIFEST,
+    fetchImpl: async () =>
+      new Response(payloadBytes, {
+        status: 200,
+        headers: { 'content-type': 'application/gzip' },
+      }),
+  })
+  const unauth = await handler(
+    new Request('https://example.test/api/datasets?action=shard&releaseId=2026-12-30-r1&shardId=0800-1000-000001'),
+  )
+  assert.equal(unauth.status, 401)
+
+  const badShard = await handler(
+    new Request('https://example.test/api/datasets?action=shard&releaseId=2026-12-30-r1&shardId=unknown', {
+      headers: { authorization: `Bearer ${ACCESS_TOKEN}` },
+    }),
+  )
+  assert.equal(badShard.status, 404)
+
+  const ok = await handler(
+    new Request('https://example.test/api/datasets?action=shard&releaseId=2026-12-30-r1&shardId=0800-1000-000001', {
+      headers: { authorization: `Bearer ${ACCESS_TOKEN}` },
+    }),
+  )
+  assert.equal(ok.status, 200)
+  assert.equal(ok.headers.get('content-type'), 'application/gzip')
+  assert.equal(ok.headers.get('x-gambit-shard-sha256'), SAMPLE_MANIFEST.shards[0].sha256)
+  const body = Buffer.from(await ok.arrayBuffer())
+  assert.equal(body.byteLength, payloadBytes.byteLength)
+})

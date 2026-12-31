@@ -670,6 +670,7 @@ export function PlayView({
             squareBadges={kingBadges}
             autoQueen={settings.autoQueen}
             showCoordinates={settings.showCoordinates}
+            language={lang}
             interactive={
               !loading &&
               !isOver &&

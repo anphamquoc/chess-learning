@@ -5,14 +5,17 @@ import { Board } from './Board'
 import type { MoveInput, Square } from './chess'
 import { t } from './i18n'
 import { IconHint, IconSearch, IconX } from './Icons'
-import { upsertMistake } from './mistakes'
+import { loadMistakes, upsertMistake } from './mistakes'
 import { computePuzzleAnalytics } from './puzzleAnalytics'
 import { ensureOnDemandShard, resolveTargetRatingBand } from './datasetManager'
 import { PuzzleDataCenter } from './PuzzleDataCenter'
 import {
+  computeDailyPuzzleSummary,
   createAttemptId,
   deriveLearnerSetsFromProgress,
   finalizeAttempt,
+  formatDailyGoalText,
+  getPuzzleAttemptHistory,
   migrateLegacyPuzzleState,
   toggleProgressFavorite,
 } from './puzzleLifecycle'
@@ -424,6 +427,29 @@ export function Training({
     wantsLichess,
   ])
 
+  const dailySummary = useMemo(() => {
+    void attemptVersion
+    return computeDailyPuzzleSummary()
+  }, [attemptVersion])
+
+  const dueSrsPuzzleIds = useMemo(() => {
+    void attemptVersion
+    const now = Date.now()
+    const set = new Set<string>()
+    for (const m of loadMistakes()) {
+      if (!m.mastered && m.dueAt <= now && m.puzzleId) set.add(m.puzzleId)
+    }
+    return set
+  }, [attemptVersion])
+
+  const activeHistory = useMemo(() => {
+    void attemptVersion
+    return active ? getPuzzleAttemptHistory(active.id) : []
+  }, [active, attemptVersion])
+
+  const curatedCount = useMemo(() => pool.filter((p) => (p.source ?? 'curated') === 'curated').length, [pool])
+  const r2CachedCount = useMemo(() => pool.filter((p) => (p.packIds?.length ?? 0) > 0).length, [pool])
+
   const analytics = useMemo(() => {
     void attemptVersion
     return computePuzzleAnalytics(pool)
@@ -574,7 +600,7 @@ export function Training({
     const nextSeen = new Set(baseSeen)
     if (active) nextSeen.add(active.id)
     const filtered = filterPuzzles(pool, nextFilters, learnerState)
-    const picked = pickNextFromFiltered(filtered, rating, nextFilters.rating, nextSeen, attemptedIds)
+    const picked = pickNextFromFiltered(filtered, rating, nextFilters.rating, nextSeen, attemptedIds, dueSrsPuzzleIds)
     beginNewPuzzle(picked, nextSeen)
   }
 
@@ -861,21 +887,42 @@ export function Training({
               <span>·</span>
               <span>{t(lang, 'statStreak')} <strong className="mono">{streak}d</strong></span>
               <span>·</span>
+              <span className="mono" style={{ fontSize: '0.78rem' }}>{formatDailyGoalText(dailySummary, lang)}</span>
+              <span>·</span>
               <span className="subtle-text" style={{ fontSize: '0.75rem' }}>
                 {autoStreamState === 'syncing'
                   ? lang === 'vi'
-                    ? 'Đang tự tải câu đố R2…'
-                    : 'Streaming R2 puzzles…'
-                  : catalogState === 'seed_loading'
+                    ? `${curatedCount} cục bộ · Đang tải thêm R2…`
+                    : `${curatedCount} local · Streaming R2…`
+                  : autoStreamState === 'offline'
                     ? lang === 'vi'
-                      ? 'Đang tải kho…'
-                      : 'Loading catalog…'
-                    : catalogState === 'offline_seed'
+                      ? `R2 lỗi tải · ${pool.length} câu cục bộ sẵn dùng`
+                      : `R2 unavailable · ${pool.length} local ready`
+                    : catalogState === 'seed_loading'
                       ? lang === 'vi'
-                        ? `Seed offline (${pool.length})`
-                        : `Offline seed (${pool.length})`
-                      : `${pool.length.toLocaleString()} ${lang === 'vi' ? 'câu sẵn sàng' : 'puzzles ready'}${user && autoStreamState === 'ready' ? ' · R2 auto' : ''}`}
+                        ? 'Đang tải kho…'
+                        : 'Loading catalog…'
+                      : r2CachedCount > 0
+                        ? lang === 'vi'
+                          ? `${curatedCount} curated + ${r2CachedCount.toLocaleString()} R2 đã cache`
+                          : `${curatedCount} curated + ${r2CachedCount.toLocaleString()} R2 cached`
+                        : lang === 'vi'
+                          ? `${curatedCount} curated cục bộ`
+                          : `${curatedCount} local curated`}
               </span>
+              {autoStreamState === 'offline' && (user || Boolean(import.meta.env.VITE_DATASET_PUBLIC_BASE_URL)) && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '0.1rem 0.4rem', minHeight: 'auto' }}
+                  onClick={() => {
+                    autoAttemptedKeysRef.current.clear()
+                    setAutoStreamState('idle')
+                  }}
+                >
+                  {lang === 'vi' ? 'Thử lại R2' : 'Retry R2'}
+                </button>
+              )}
               <span>·</span>
               <button
                 type="button"
@@ -934,6 +981,7 @@ export function Training({
                 orientation={new Chess(rushPuzzle.fen).turn()}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive={true}
                 onMove={handleRushMove}
               />
@@ -1193,6 +1241,7 @@ export function Training({
                   arrows={hintArrows}
                   autoQueen={settings.autoQueen}
                   showCoordinates={settings.showCoordinates}
+                  language={lang}
                   interactive={!solved && replayStep === null}
                   onMove={handleMove}
                 />
@@ -1250,6 +1299,26 @@ export function Training({
                     <span className="badge badge-active" style={{ alignSelf: 'start' }}>
                       {lang === 'vi' ? 'Tạm tính · Không tính rating' : 'Provisional · Unrated'}
                     </span>
+                  )}
+
+                  {(dueSrsPuzzleIds.has(active.id) || attemptedIds.has(active.id)) && !solved && (
+                    <span className="badge badge-draw" style={{ alignSelf: 'start', fontSize: '0.74rem' }}>
+                      {dueSrsPuzzleIds.has(active.id)
+                        ? lang === 'vi'
+                          ? 'Ôn lại · Đến hạn SRS'
+                          : 'Review · SRS due'
+                        : lang === 'vi'
+                          ? 'Ôn lại · Đã gặp trước đó (lưu lượt thử riêng)'
+                          : 'Review · Previously seen (tracked as new attempt)'}
+                    </span>
+                  )}
+
+                  {activeHistory.length > 0 && (
+                    <div className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
+                      {lang === 'vi'
+                        ? `Lịch sử câu này: ${activeHistory.length} lượt · gần nhất: ${activeHistory[0].outcome ?? '—'}`
+                        : `History: ${activeHistory.length} attempt(s) · last: ${activeHistory[0].outcome ?? '—'}`}
+                    </div>
                   )}
 
                   {solved && terminalOutcome ? (

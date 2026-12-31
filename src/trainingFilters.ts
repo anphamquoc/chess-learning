@@ -142,12 +142,14 @@ export function pickNextFromFiltered(
   ratingFilter: RatingFilter,
   excludeIds: Set<string>,
   attemptedIds?: Set<string>,
+  dueSrsIds?: Set<string>,
 ): PackPuzzle | null {
   if (!filtered.length) return null
   const fresh = filtered.filter((p) => !excludeIds.has(p.id))
   const candidates = fresh.length ? fresh : filtered
+  const dueSrs = dueSrsIds ? candidates.filter((p) => dueSrsIds.has(p.id)) : []
   const unseen = attemptedIds ? candidates.filter((p) => !attemptedIds.has(p.id)) : []
-  const source = unseen.length ? unseen : candidates
+  const source = dueSrs.length ? dueSrs : unseen.length ? unseen : candidates
 
   if (ratingFilter.kind === 'adaptive') {
     return [...source].sort((a, b) => Math.abs(a.rating - userRating) - Math.abs(b.rating - userRating))[0]

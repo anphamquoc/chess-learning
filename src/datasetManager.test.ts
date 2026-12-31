@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   AUTO_STREAM_PACK_ID,
+  classifyShardError,
   ensureOnDemandShard,
+  fetchRemoteShardBytes,
+  getRecentShardDiagnostics,
   installPack,
   installSingleShard,
   pickNextOnDemandShard,
   resetSessionManifestCacheForTests,
+  resetShardDiagnosticsForTests,
   sha256Hex,
 } from './datasetManager'
 import type { V5ReleaseManifest } from './datasetManager'
@@ -46,6 +50,7 @@ async function gzipJsonl(rows: unknown[]): Promise<{ compressed: Uint8Array; dec
 beforeEach(() => {
   resetMemoryPuzzleStoreForTests()
   resetSessionManifestCacheForTests()
+  resetShardDiagnosticsForTests()
 })
 
 describe('datasetManager (v5 Phase 4)', () => {
@@ -373,5 +378,66 @@ describe('datasetManager (v5 Phase 4)', () => {
       fetchShard: async (_m, shard) => fetchSingle(shard),
     })
     expect(done.status).toBe('exhausted')
+  })
+
+  it('classifies shard errors and falls back to same-origin API proxy on CORS/network failure', async () => {
+    expect(classifyShardError(new TypeError('Failed to fetch')).category).toBe('cors_or_network')
+    expect(classifyShardError(new Error('Shard download failed (403)')).category).toBe('http_4xx')
+    expect(classifyShardError(new Error('Shard download failed (502)')).category).toBe('http_5xx')
+    expect(classifyShardError(new Error('SHA-256 checksum mismatch for s1')).category).toBe('checksum_mismatch')
+
+    const manifest: V5ReleaseManifest = {
+      schemaVersion: 1,
+      releaseId: 'dm-proxy',
+      sourceSnapshot: '2026-12-30',
+      source: 'lichess',
+      license: 'CC0-1.0',
+      codec: 'gzip-jsonl',
+      totalUnique: 1,
+      totalCompressedBytes: 3,
+      totalDecodedBytes: 6,
+      shardCount: 1,
+      shards: [
+        {
+          id: 's1',
+          objectKey: 'puzzles/dm-proxy/s1.jsonl.gz',
+          ratingMinInclusive: 800,
+          ratingMaxExclusive: 1000,
+          count: 1,
+          compressedBytes: 3,
+          decodedBytes: 6,
+          sha256: 'a'.repeat(64),
+          themeIds: ['fork'],
+        },
+      ],
+      packs: [],
+    }
+
+    const calls: string[] = []
+    const fakeFetch: typeof globalThis.fetch = async (input) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === '/api/datasets') {
+        return Response.json({ url: 'https://r2.example/presigned' })
+      }
+      if (url === 'https://r2.example/presigned') {
+        throw new TypeError('Failed to fetch')
+      }
+      if (url.startsWith('/api/datasets?action=shard')) {
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }
+
+    const bytes = await fetchRemoteShardBytes(manifest, manifest.shards[0], {
+      useSessionAuth: true,
+      fetchImpl: fakeFetch,
+    })
+    expect(Array.from(bytes)).toEqual([1, 2, 3])
+    expect(calls[1]).toBe('https://r2.example/presigned')
+    expect(calls[2]).toContain('/api/datasets?action=shard&releaseId=dm-proxy&shardId=s1')
+    const diags = getRecentShardDiagnostics()
+    expect(diags[0].transport).toBe('api-proxy')
+    expect(diags[1].errorCategory).toBe('cors_or_network')
   })
 })

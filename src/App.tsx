@@ -38,12 +38,13 @@ import {
   appStorage,
   clearAppStorage,
   flushPendingProgress,
-  getProgressSyncState,
+  getProgressSyncMeta,
   hydrateProgressFromServer,
+  retryProgressSync,
   setProgressSyncEnabled,
-  subscribeProgressSync,
+  subscribeProgressSyncMeta,
 } from './remoteStorage'
-import type { ProgressSyncState } from './remoteStorage'
+import type { ProgressSyncMeta } from './remoteStorage'
 import { PlayView, timeControls } from './PlayView'
 import { PositionEditor } from './PositionEditor'
 import { Repertoire } from './Repertoire'
@@ -109,7 +110,7 @@ export function App() {
   const [trainingTheme, setTrainingTheme] = useState<string | undefined>(undefined)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
   const [authOpen, setAuthOpen] = useState(false)
-  const [syncState, setSyncState] = useState<ProgressSyncState>(() => getProgressSyncState())
+  const [syncMeta, setSyncMeta] = useState<ProgressSyncMeta>(() => getProgressSyncMeta())
   const [dataVersion, setDataVersion] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -132,7 +133,7 @@ export function App() {
   const adaptiveSettledIds = useRef(new Set<string>())
 
   useEffect(() => {
-    const unsub = subscribeProgressSync(setSyncState)
+    const unsub = subscribeProgressSyncMeta(setSyncMeta)
     void loadFullOpeningBook()
     void fetchCurrentUser().then(async ({ user }) => {
       setAuthUser(user)
@@ -498,25 +499,31 @@ export function App() {
     },
   ]
 
+  const syncState = syncMeta.state
   const syncDotState = authUser ? syncState : 'guest'
+  const syncedTime = syncMeta.lastSyncedAt
+    ? new Intl.DateTimeFormat(lang === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' }).format(
+        new Date(syncMeta.lastSyncedAt),
+      )
+    : ''
   const syncLabel = authUser
-    ? syncState === 'saving'
+    ? syncState === 'saving' || syncMeta.pendingCount > 0
       ? lang === 'vi'
-        ? 'Đang lưu SQL…'
-        : 'Saving to SQL…'
+        ? `Đang lưu ${Math.max(1, syncMeta.pendingCount)} thay đổi…`
+        : `Saving ${Math.max(1, syncMeta.pendingCount)} change(s)…`
       : syncState === 'loading'
         ? lang === 'vi'
           ? 'Đang tải SQL…'
           : 'Loading SQL…'
         : syncState === 'error'
           ? lang === 'vi'
-            ? 'Lỗi đồng bộ SQL'
-            : 'SQL sync error'
+            ? `Lỗi đồng bộ SQL${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
+            : `SQL sync error${syncMeta.lastError ? ` (${syncMeta.lastError})` : ''}`
           : lang === 'vi'
-            ? 'PostgreSQL đã đồng bộ'
-            : 'PostgreSQL synced'
+            ? `PostgreSQL đã đồng bộ${syncedTime ? ` · ${syncedTime}` : ''}`
+            : `PostgreSQL synced${syncedTime ? ` · ${syncedTime}` : ''}`
     : lang === 'vi'
-      ? 'Chưa đăng nhập (tạm RAM)'
+      ? 'Chế độ khách (tạm RAM)'
       : 'Guest mode (memory only)'
   const accountInitial = authUser ? (authUser.displayName || authUser.email || '?').trim().charAt(0).toUpperCase() : ''
 
@@ -730,6 +737,16 @@ export function App() {
           <div className="sidebar-sync-row" title={syncLabel}>
             <span className="sidebar-sync-dot" data-state={syncDotState} aria-hidden="true" />
             <span className="sidebar-footer-text sidebar-sync-label">{syncLabel}</span>
+            {authUser && syncState === 'error' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm sidebar-footer-text"
+                style={{ minHeight: 'auto', padding: '0.1rem 0.3rem', fontSize: '0.68rem' }}
+                onClick={() => void retryProgressSync()}
+              >
+                {lang === 'vi' ? 'Thử lại' : 'Retry'}
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -841,6 +858,7 @@ export function App() {
         {screen === 'notebook' && (
           <Notebook
             settings={settings}
+            user={authUser}
             onPlayFromFen={handlePlayFromFen}
             onAnalyzeFen={handleAnalyzeFen}
           />

@@ -346,6 +346,102 @@ export function pickNextOnDemandShard(
   return pool[0]?.shard ?? null
 }
 
+export type ShardErrorCategory =
+  | 'cors_or_network'
+  | 'timeout'
+  | 'http_4xx'
+  | 'http_5xx'
+  | 'checksum_mismatch'
+  | 'quota_exceeded'
+  | 'aborted'
+  | 'invalid_data'
+  | 'unknown'
+
+export interface ShardTransferDiagnostic {
+  at: string
+  releaseId: string
+  shardId: string
+  transport: 'direct-r2' | 'api-proxy' | 'public-r2'
+  httpStatus: number | null
+  durationMs: number
+  bytes: number
+  checksumOk: boolean | null
+  errorCategory: ShardErrorCategory | null
+  errorMessage: string | null
+}
+
+const MAX_DIAGNOSTICS = 30
+const shardDiagnostics: ShardTransferDiagnostic[] = []
+
+function recordShardDiagnostic(entry: ShardTransferDiagnostic): void {
+  shardDiagnostics.unshift(entry)
+  if (shardDiagnostics.length > MAX_DIAGNOSTICS) {
+    shardDiagnostics.length = MAX_DIAGNOSTICS
+  }
+}
+
+export function getRecentShardDiagnostics(): ShardTransferDiagnostic[] {
+  return [...shardDiagnostics]
+}
+
+export function resetShardDiagnosticsForTests(): void {
+  shardDiagnostics.length = 0
+}
+
+export function classifyShardError(err: unknown): { category: ShardErrorCategory; message: string } {
+  const message = err instanceof Error ? err.message : String(err)
+  const name = err instanceof Error ? err.name : ''
+  if (name === 'AbortError' || /\baborted\b/i.test(message)) {
+    return { category: 'aborted', message }
+  }
+  if (name === 'TimeoutError' || /timeout|timed out/i.test(message)) {
+    return { category: 'timeout', message }
+  }
+  if (/quota/i.test(message)) {
+    return { category: 'quota_exceeded', message }
+  }
+  if (/checksum|sha-256|size mismatch/i.test(message)) {
+    return { category: 'checksum_mismatch', message }
+  }
+  if (/invalid puzzles|record count mismatch|invalid shard/i.test(message)) {
+    return { category: 'invalid_data', message }
+  }
+  const httpMatch = /\((\d{3})\)/.exec(message)
+  if (httpMatch) {
+    const code = Number(httpMatch[1])
+    if (code >= 400 && code < 500) return { category: 'http_4xx', message }
+    if (code >= 500 && code < 600) return { category: 'http_5xx', message }
+  }
+  if (err instanceof TypeError || /failed to fetch|networkerror|load failed|cors/i.test(message)) {
+    return { category: 'cors_or_network', message }
+  }
+  return { category: 'unknown', message }
+}
+
+function combineSignals(callerSignal?: AbortSignal, timeoutMs = 25_000): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort(callerSignal?.reason)
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason)
+    } else {
+      callerSignal.addEventListener('abort', onAbort, { once: true })
+    }
+  }
+  const timer = setTimeout(() => {
+    const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`)
+    timeoutErr.name = 'TimeoutError'
+    controller.abort(timeoutErr)
+  }, timeoutMs)
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer)
+      if (callerSignal) callerSignal.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
 export async function fetchRemoteShardBytes(
   manifest: V5ReleaseManifest,
   shard: V5ShardMeta,
@@ -354,29 +450,158 @@ export async function fetchRemoteShardBytes(
     publicBaseUrl?: string
     useSessionAuth?: boolean
     signal?: AbortSignal
+    timeoutMs?: number
+    fetchImpl?: typeof globalThis.fetch
   },
 ): Promise<Uint8Array> {
-  const { apiBaseUrl, publicBaseUrl, useSessionAuth, signal } = options
+  const { apiBaseUrl, publicBaseUrl, useSessionAuth, signal, timeoutMs = 25_000 } = options
+  const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const base = apiBaseUrl ? apiBaseUrl.replace(/\/$/, '') : ''
+
   if (useSessionAuth) {
-    const base = apiBaseUrl ? apiBaseUrl.replace(/\/$/, '') : ''
-    const urlRes = await fetch(`${base}/api/datasets`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ releaseId: manifest.releaseId, shardId: shard.id }),
-      signal,
-    })
-    if (!urlRes.ok) throw new Error(`Download URL failed (${urlRes.status})`)
-    const { url } = (await urlRes.json()) as { url: string }
-    const dataRes = await fetch(url, { signal })
-    if (!dataRes.ok) throw new Error(`Shard download failed (${dataRes.status})`)
-    return new Uint8Array(await dataRes.arrayBuffer())
+    const startDirect = Date.now()
+    let directStatus: number | null = null
+    const directAttempt = combineSignals(signal, timeoutMs)
+    try {
+      const urlRes = await fetchFn(`${base}/api/datasets`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ releaseId: manifest.releaseId, shardId: shard.id }),
+        signal: directAttempt.signal,
+      })
+      if (!urlRes.ok) {
+        directStatus = urlRes.status
+        throw new Error(`Download URL failed (${urlRes.status})`)
+      }
+      const { url } = (await urlRes.json()) as { url: string }
+      const dataRes = await fetchFn(url, { signal: directAttempt.signal })
+      directStatus = dataRes.status
+      if (!dataRes.ok) throw new Error(`Shard download failed (${dataRes.status})`)
+      const bytes = new Uint8Array(await dataRes.arrayBuffer())
+      recordShardDiagnostic({
+        at: new Date().toISOString(),
+        releaseId: manifest.releaseId,
+        shardId: shard.id,
+        transport: 'direct-r2',
+        httpStatus: directStatus,
+        durationMs: Date.now() - startDirect,
+        bytes: bytes.byteLength,
+        checksumOk: null,
+        errorCategory: null,
+        errorMessage: null,
+      })
+      return bytes
+    } catch (directErr) {
+      const classified = classifyShardError(directErr)
+      recordShardDiagnostic({
+        at: new Date().toISOString(),
+        releaseId: manifest.releaseId,
+        shardId: shard.id,
+        transport: 'direct-r2',
+        httpStatus: directStatus,
+        durationMs: Date.now() - startDirect,
+        bytes: 0,
+        checksumOk: null,
+        errorCategory: classified.category,
+        errorMessage: classified.message,
+      })
+      // Fallback to same-origin API proxy when direct R2 fetch hits CORS/network failure
+      if (signal?.aborted || classified.category !== 'cors_or_network') {
+        throw directErr
+      }
+      const startProxy = Date.now()
+      let proxyStatus: number | null = null
+      const proxyAttempt = combineSignals(signal, timeoutMs)
+      try {
+        const proxyUrl = `${base}/api/datasets?action=shard&releaseId=${encodeURIComponent(manifest.releaseId)}&shardId=${encodeURIComponent(shard.id)}`
+        const proxyRes = await fetchFn(proxyUrl, {
+          credentials: 'same-origin',
+          signal: proxyAttempt.signal,
+        })
+        proxyStatus = proxyRes.status
+        if (!proxyRes.ok) throw new Error(`Shard proxy failed (${proxyRes.status})`, { cause: directErr })
+        const bytes = new Uint8Array(await proxyRes.arrayBuffer())
+        recordShardDiagnostic({
+          at: new Date().toISOString(),
+          releaseId: manifest.releaseId,
+          shardId: shard.id,
+          transport: 'api-proxy',
+          httpStatus: proxyStatus,
+          durationMs: Date.now() - startProxy,
+          bytes: bytes.byteLength,
+          checksumOk: null,
+          errorCategory: null,
+          errorMessage: null,
+        })
+        return bytes
+      } catch (proxyErr) {
+        const proxyClassified = classifyShardError(proxyErr)
+        recordShardDiagnostic({
+          at: new Date().toISOString(),
+          releaseId: manifest.releaseId,
+          shardId: shard.id,
+          transport: 'api-proxy',
+          httpStatus: proxyStatus,
+          durationMs: Date.now() - startProxy,
+          bytes: 0,
+          checksumOk: null,
+          errorCategory: proxyClassified.category,
+          errorMessage: proxyClassified.message,
+        })
+        throw proxyErr
+      } finally {
+        proxyAttempt.cleanup()
+      }
+    } finally {
+      directAttempt.cleanup()
+    }
   }
+
   if (publicBaseUrl) {
-    const dataRes = await fetch(`${publicBaseUrl.replace(/\/$/, '')}/${shard.objectKey}`, { signal })
-    if (!dataRes.ok) throw new Error(`Shard download failed (${dataRes.status})`)
-    return new Uint8Array(await dataRes.arrayBuffer())
+    const startPub = Date.now()
+    let pubStatus: number | null = null
+    const pubAttempt = combineSignals(signal, timeoutMs)
+    try {
+      const dataRes = await fetchFn(`${publicBaseUrl.replace(/\/$/, '')}/${shard.objectKey}`, {
+        signal: pubAttempt.signal,
+      })
+      pubStatus = dataRes.status
+      if (!dataRes.ok) throw new Error(`Shard download failed (${dataRes.status})`)
+      const bytes = new Uint8Array(await dataRes.arrayBuffer())
+      recordShardDiagnostic({
+        at: new Date().toISOString(),
+        releaseId: manifest.releaseId,
+        shardId: shard.id,
+        transport: 'public-r2',
+        httpStatus: pubStatus,
+        durationMs: Date.now() - startPub,
+        bytes: bytes.byteLength,
+        checksumOk: null,
+        errorCategory: null,
+        errorMessage: null,
+      })
+      return bytes
+    } catch (err) {
+      const classified = classifyShardError(err)
+      recordShardDiagnostic({
+        at: new Date().toISOString(),
+        releaseId: manifest.releaseId,
+        shardId: shard.id,
+        transport: 'public-r2',
+        httpStatus: pubStatus,
+        durationMs: Date.now() - startPub,
+        bytes: 0,
+        checksumOk: null,
+        errorCategory: classified.category,
+        errorMessage: classified.message,
+      })
+      throw err
+    } finally {
+      pubAttempt.cleanup()
+    }
   }
+
   throw new Error('No dataset endpoint configured')
 }
 
@@ -653,6 +878,7 @@ export function installPack(
       }
     }
 
+    const nowIso = new Date().toISOString()
     const job: DownloadJobRecord = {
       jobId: `${manifest.releaseId}:${packId}`,
       packId,
@@ -660,9 +886,11 @@ export function installPack(
       state: 'DOWNLOADING',
       completedShardIds: Array.from(installedShardIds),
       failedShardIds: [],
+      failedShardErrors: {},
       pendingShardIds: missingShards.map((s) => s.id),
       bytesDownloaded: 0,
-      updatedAt: new Date().toISOString(),
+      lastAttemptAt: nowIso,
+      updatedAt: nowIso,
     }
     await saveDownloadJob(job)
 
@@ -758,9 +986,12 @@ export function installPack(
           job.updatedAt = new Date().toISOString()
           await saveDownloadJob(job)
         } catch (err) {
-          lastError = err instanceof Error ? err.message : String(err)
-          job.failedShardIds.push(shard.id)
+          const classified = classifyShardError(err)
+          lastError = `[${classified.category}] ${classified.message}`
+          if (!job.failedShardIds.includes(shard.id)) job.failedShardIds.push(shard.id)
+          job.failedShardErrors = { ...(job.failedShardErrors ?? {}), [shard.id]: lastError }
           job.error = lastError
+          job.lastAttemptAt = new Date().toISOString()
           job.updatedAt = new Date().toISOString()
           await saveDownloadJob(job)
         }

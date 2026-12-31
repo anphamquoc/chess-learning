@@ -3,8 +3,9 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from 'rea
 import type { Chess, PieceSymbol, Square } from 'chess.js'
 import { PieceSvg } from './ChessPieces'
 import type { Color, MoveInput } from './chess'
+import type { Language } from './settings'
 
-const names: Record<PieceSymbol, string> = {
+const namesEn: Record<PieceSymbol, string> = {
   p: 'pawn',
   n: 'knight',
   b: 'bishop',
@@ -12,11 +13,22 @@ const names: Record<PieceSymbol, string> = {
   q: 'queen',
   k: 'king',
 }
+const namesVi: Record<PieceSymbol, string> = {
+  p: 'tốt',
+  n: 'mã',
+  b: 'tượng',
+  r: 'xe',
+  q: 'hậu',
+  k: 'vua',
+}
 const promotions = ['q', 'r', 'b', 'n'] as const
 const files = 'abcdefgh'
 
-function pieceName(type: PieceSymbol, color: Color) {
-  return `${color === 'w' ? 'white' : 'black'} ${names[type]}`
+function pieceName(type: PieceSymbol, color: Color, language: Language = 'en') {
+  if (language === 'vi') {
+    return `${namesVi[type]} ${color === 'w' ? 'trắng' : 'đen'}`
+  }
+  return `${color === 'w' ? 'white' : 'black'} ${namesEn[type]}`
 }
 
 export interface BoardArrow {
@@ -41,6 +53,7 @@ interface BoardProps {
   squareBadges?: Partial<Record<Square, SquareBadge>>
   autoQueen?: boolean
   showCoordinates?: boolean
+  language?: Language
 }
 
 interface Selection {
@@ -77,6 +90,7 @@ export const Board = memo(function Board({
   squareBadges = {},
   autoQueen = false,
   showCoordinates = true,
+  language = 'en',
 }: BoardProps) {
   const [selection, setSelection] = useState<Selection | null>(null)
   const [focusedSquare, setFocusedSquare] = useState<Square>('e2')
@@ -276,6 +290,16 @@ export const Board = memo(function Board({
       setSelection(null)
       return
     }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      event.stopPropagation()
+      const targetDisplayCol = event.key === 'Home' ? 0 : 7
+      const sourceCol = orientation === 'w' ? targetDisplayCol : 7 - targetDisplayCol
+      const sourceRow = orientation === 'w' ? displayRow : 7 - displayRow
+      const square = `${files[sourceCol]}${8 - sourceRow}` as Square
+      squareButtons.current.get(square)?.focus()
+      return
+    }
     const offset = offsets[event.key]
     if (!offset) return
     event.preventDefault()
@@ -294,10 +318,42 @@ export const Board = memo(function Board({
   }
 
   const allArrows = [...arrows, ...userArrows]
+  const liveAnnouncement = (() => {
+    const selectedPiece = selected ? position.get(selected) : null
+    if (position.isCheckmate()) {
+      return language === 'vi' ? 'Chiếu hết.' : 'Checkmate.'
+    }
+    if (position.isStalemate()) {
+      return language === 'vi' ? 'Hết nước đi, hòa cờ.' : 'Stalemate, draw.'
+    }
+    if (position.isDraw()) {
+      return language === 'vi' ? 'Hòa cờ.' : 'Draw.'
+    }
+    if (selected && selectedPiece) {
+      return language === 'vi'
+        ? `Đang chọn ${pieceName(selectedPiece.type, selectedPiece.color, 'vi')} tại ${selected}.`
+        : `Selected ${pieceName(selectedPiece.type, selectedPiece.color, 'en')} on ${selected}.`
+    }
+    if (inCheck) {
+      return language === 'vi'
+        ? `Chiếu! ${position.turn() === 'w' ? 'Vua trắng' : 'Vua đen'} đang bị chiếu.`
+        : `Check! ${position.turn() === 'w' ? 'White king' : 'Black king'} is in check.`
+    }
+    return ''
+  })()
 
   return (
     <div className="board-frame">
-      <div className="chess-board" ref={boardRef} role="grid" aria-label="Chessboard" onContextMenu={handleContextMenu}>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+      <div
+        className="chess-board"
+        ref={boardRef}
+        role="grid"
+        aria-label={language === 'vi' ? 'Bàn cờ vua' : 'Chessboard'}
+        onContextMenu={handleContextMenu}
+      >
         {boardGrid.map((rank) => (
           <div className="board-rank" role="row" key={rank.key}>
             {rank.cols.map(({ square, piece, sourceRow, sourceCol, displayRow, displayCol }) => {
@@ -332,7 +388,11 @@ export const Board = memo(function Board({
                   <button
                     type="button"
                     className={classes}
-                    aria-label={`${square}, ${piece ? pieceName(piece.type, piece.color) : 'empty'}${isLegal ? ', legal destination' : ''}${isChecked ? ', in check' : ''}`}
+                    aria-label={
+                      language === 'vi'
+                        ? `Ô ${square}, ${piece ? pieceName(piece.type, piece.color, 'vi') : 'trống'}${isLegal ? ', nước đi hợp lệ' : ''}${isChecked ? ', đang bị chiếu' : ''}`
+                        : `${square}, ${piece ? pieceName(piece.type, piece.color, 'en') : 'empty'}${isLegal ? ', legal destination' : ''}${isChecked ? ', in check' : ''}`
+                    }
                     tabIndex={focusedSquare === square ? 0 : -1}
                     ref={(node) => {
                       if (node) squareButtons.current.set(square, node)
@@ -442,20 +502,20 @@ export const Board = memo(function Board({
       <dialog
         ref={promotionDialog}
         className="promotion-dialog"
-        aria-label="Promote pawn"
+        aria-label={language === 'vi' ? 'Phong cấp tốt' : 'Promote pawn'}
         onCancel={() => setSelection(null)}
       >
-        <h2>Promote pawn</h2>
+        <h2>{language === 'vi' ? 'Phong cấp tốt' : 'Promote pawn'}</h2>
         <div className="promotion-choices">
           {promotions.map((piece) => (
             <button key={piece} type="button" onClick={() => choosePromotion(piece)}>
               <PieceSvg type={piece} color={position.turn()} className="promotion-piece" />
-              <span>{names[piece]}</span>
+              <span>{language === 'vi' ? namesVi[piece] : namesEn[piece]}</span>
             </button>
           ))}
         </div>
         <button type="button" className="btn btn-secondary" onClick={() => setSelection(null)}>
-          Cancel
+          {language === 'vi' ? 'Hủy' : 'Cancel'}
         </button>
       </dialog>
     </div>

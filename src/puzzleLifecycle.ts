@@ -1,4 +1,4 @@
-import { loadAttempts, loadPuzzleRating, saveAttempt } from './trainingData'
+import { dailyGoal, loadAttempts, loadPuzzleRating, saveAttempt } from './trainingData'
 import { appStorage } from './remoteStorage'
 
 export const RATING_POLICY_VERSION = 'v2-independent-first'
@@ -716,4 +716,119 @@ export function deriveLearnerSetsFromProgress(storage?: Storage): {
     if (p.masteryState === 'MASTERED') mastered.add(id)
   }
   return { favorites, solved, failed, attempted, mastered }
+}
+
+export interface DailyPuzzleSummary {
+  dayKey: string
+  dailyGoal: number
+  uniqueSolvedToday: number
+  uniqueIndependentToday: number
+  attemptsToday: number
+  goalReached: boolean
+  totalAttemptsAllTime: number
+  uniqueSolvedAllTime: number
+  uniqueAttemptedAllTime: number
+  masteredAllTime: number
+}
+
+export function localDayKey(timestamp: number = Date.now()): string {
+  const d = new Date(timestamp)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export function getPuzzleAttemptHistory(puzzleId: string, storage?: Storage): PuzzleAttempt[] {
+  const s = safeStorage(storage)
+  if (!s || !puzzleId) return []
+  return loadFinalizedAttempts(s)
+    .filter((att) => att.puzzleId === puzzleId)
+    .sort((a, b) => (b.finishedAt ?? b.startedAt).localeCompare(a.finishedAt ?? a.startedAt))
+}
+
+export function computeDailyPuzzleSummary(now = Date.now(), storage?: Storage): DailyPuzzleSummary {
+  const s = safeStorage(storage)
+  const today = localDayKey(now)
+  if (!s) {
+    return {
+      dayKey: today,
+      dailyGoal,
+      uniqueSolvedToday: 0,
+      uniqueIndependentToday: 0,
+      attemptsToday: 0,
+      goalReached: false,
+      totalAttemptsAllTime: 0,
+      uniqueSolvedAllTime: 0,
+      uniqueAttemptedAllTime: 0,
+      masteredAllTime: 0,
+    }
+  }
+
+  migrateLegacyPuzzleState(s)
+  const v2Attempts = loadFinalizedAttempts(s)
+  const seenAttemptIds = new Set<string>()
+  const uniqueSolvedSet = new Set<string>()
+  const uniqueIndepSet = new Set<string>()
+  let attemptsToday = 0
+
+  for (const att of v2Attempts) {
+    if (seenAttemptIds.has(att.attemptId)) continue
+    seenAttemptIds.add(att.attemptId)
+    const day = dayKeyFromIso(att.finishedAt ?? att.startedAt)
+    if (day !== today) continue
+    if (att.outcome === 'ABANDONED') continue
+    attemptsToday += 1
+    if (att.outcome === 'SOLVED' || att.outcome === 'ASSISTED') {
+      uniqueSolvedSet.add(att.puzzleId)
+    }
+    if (att.outcome === 'SOLVED') {
+      uniqueIndepSet.add(att.puzzleId)
+    }
+  }
+
+  // Include legacy v1 attempts only when not already represented in v2
+  for (const leg of loadAttempts(s)) {
+    if (seenAttemptIds.has(leg.id)) continue
+    seenAttemptIds.add(leg.id)
+    if (localDayKey(leg.at) !== today) continue
+    attemptsToday += 1
+    if (leg.solved) {
+      uniqueSolvedSet.add(leg.puzzleId)
+      uniqueIndepSet.add(leg.puzzleId)
+    }
+  }
+
+  const progressMap = loadAllProgress(s)
+  let uniqueSolvedAllTime = 0
+  let uniqueAttemptedAllTime = 0
+  let masteredAllTime = 0
+  for (const p of Object.values(progressMap)) {
+    if (p.everSolvedIndependently) uniqueSolvedAllTime += 1
+    if (p.attempts > 0) uniqueAttemptedAllTime += 1
+    if (p.masteryState === 'MASTERED') masteredAllTime += 1
+  }
+
+  const uniqueSolvedToday = uniqueSolvedSet.size
+  return {
+    dayKey: today,
+    dailyGoal,
+    uniqueSolvedToday,
+    uniqueIndependentToday: uniqueIndepSet.size,
+    attemptsToday,
+    goalReached: uniqueSolvedToday >= dailyGoal,
+    totalAttemptsAllTime: seenAttemptIds.size,
+    uniqueSolvedAllTime,
+    uniqueAttemptedAllTime,
+    masteredAllTime,
+  }
+}
+
+export function formatDailyGoalText(summary: DailyPuzzleSummary, lang: 'vi' | 'en'): string {
+  if (summary.goalReached) {
+    return lang === 'vi'
+      ? `Đã đạt mục tiêu ${summary.dailyGoal}/${summary.dailyGoal} · ${summary.uniqueSolvedToday} câu duy nhất hôm nay (${summary.attemptsToday} lượt)`
+      : `Goal reached ${summary.dailyGoal}/${summary.dailyGoal} · ${summary.uniqueSolvedToday} unique today (${summary.attemptsToday} attempts)`
+  }
+  return lang === 'vi'
+    ? `${summary.uniqueSolvedToday}/${summary.dailyGoal} câu duy nhất hôm nay (${summary.attemptsToday} lượt)`
+    : `${summary.uniqueSolvedToday}/${summary.dailyGoal} unique today (${summary.attemptsToday} attempts)`
 }

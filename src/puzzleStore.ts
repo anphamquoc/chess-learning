@@ -51,8 +51,10 @@ export interface DownloadJobRecord {
   state: PackInstallState
   completedShardIds: string[]
   failedShardIds: string[]
+  failedShardErrors?: Record<string, string>
   pendingShardIds: string[]
   bytesDownloaded: number
+  lastAttemptAt?: string
   updatedAt: string
   error?: string
 }

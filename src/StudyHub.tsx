@@ -13,7 +13,7 @@ import {
 } from './endgames'
 import type { EndgameCategory } from './endgames'
 import { createEngine } from './engine'
-import { t } from './i18n'
+import { localizeEndgameCategory, localizeLevel, t } from './i18n'
 import { IconCheck, IconHint, IconPlus, IconRefresh, IconTrash } from './Icons'
 import { chessLessons, loadCompletedLessons, markLessonCompleted } from './lessons'
 import type { LessonLevel, LessonTopic } from './lessons'
@@ -223,7 +223,13 @@ export function StudyHub({
   const blindfoldDrills: ReadonlyArray<{ seq: string[]; questionVi: string; questionEn: string; answer: string; options: string[] }> = [
     { seq: ['e4', 'e5', 'Nf3', 'Nc6'], questionVi: 'Mã đen đang đứng ở ô nào?', questionEn: 'Which square is the Black knight on?', answer: 'c6', options: ['c6', 'f6', 'd7', 'b6'] },
     { seq: ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6'], questionVi: 'Tốt đen vừa đi ở nước 2 nằm ở đâu?', questionEn: 'Where is the pawn Black pushed on move 2?', answer: 'e6', options: ['e6', 'c6', 'd6', 'f6'] },
-    { seq: ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4'], questionVi: 'Quân nào vừa ăn tốt trên ô d4?', questionEn: 'Which piece just captured on d4?', answer: 'c-pawn', options: ['c-pawn', 'e-pawn', 'Knight', 'Queen'] },
+    {
+      seq: ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4'],
+      questionVi: 'Quân nào vừa ăn tốt trên ô d4?',
+      questionEn: 'Which piece just captured on d4?',
+      answer: 'c-pawn',
+      options: ['c-pawn', 'e-pawn', 'Knight', 'Queen'],
+    },
     { seq: ['e4', 'e5', 'Bc4', 'Bc5', 'Qh5'], questionVi: 'Hậu trắng đang nhắm vào ô nào?', questionEn: 'Which square is the White queen attacking?', answer: 'f7', options: ['f7', 'e5', 'h7', 'c5'] },
   ]
   const [bfIdx, setBfIdx] = useState(0)
@@ -647,6 +653,7 @@ export function StudyHub({
                 arrows={srsSolved && srsBest ? [{ from: srsBest.from, to: srsBest.to, color: '#3fb97c' }] : []}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive={!srsSolved}
                 onMove={handleMistakeMove}
               />
@@ -830,6 +837,7 @@ export function StudyHub({
                 orientation={lessonPos.turn()}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive
                 onMove={(mv) => {
                   const sol = activeEx.solution
@@ -861,7 +869,7 @@ export function StudyHub({
               <section className="panel">
                 <div className="panel-head">
                   <h2>{lang === 'vi' ? activeLesson.titleVi : activeLesson.titleEn}</h2>
-                  <span className="badge badge-draw">{activeLesson.level}</span>
+                  <span className="badge badge-draw">{localizeLevel(activeLesson.level, lang)}</span>
                 </div>
                 <div className="panel-body">
                   <p className="muted-text">{lang === 'vi' ? activeLesson.bodyVi : activeLesson.bodyEn}</p>
@@ -874,20 +882,32 @@ export function StudyHub({
                       {lessonStatus}
                     </p>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    style={{ alignSelf: 'start' }}
-                    onClick={() => {
-                      const idx = visibleLessons.findIndex((l) => l.id === activeLesson.id)
-                      const next = visibleLessons[(idx + 1) % visibleLessons.length]
-                      setLessonId(next.id)
-                      setExIdx(0)
-                      setLessonStatus('')
-                    }}
-                  >
-                    {t(lang, 'lessonNext')}
-                  </button>
+                  <div className="field" style={{ gap: '0.25rem', alignItems: 'flex-start' }}>
+                    <button
+                      type="button"
+                      className={doneLessons.has(activeLesson.id) ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                      onClick={() => {
+                        const idx = visibleLessons.findIndex((l) => l.id === activeLesson.id)
+                        const next = visibleLessons[(idx + 1) % visibleLessons.length]
+                        setLessonId(next.id)
+                        setExIdx(0)
+                        setLessonStatus('')
+                      }}
+                    >
+                      {doneLessons.has(activeLesson.id)
+                        ? t(lang, 'lessonNext')
+                        : lang === 'vi'
+                          ? 'Bỏ qua → Bài tiếp theo'
+                          : 'Skip → Next lesson'}
+                    </button>
+                    {!doneLessons.has(activeLesson.id) && (
+                      <span className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'vi'
+                          ? 'Chuyển bài không đánh dấu hoàn thành bài hiện tại.'
+                          : 'Skipping will not mark this lesson complete.'}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </section>
               <section className="panel">
@@ -913,7 +933,7 @@ export function StudyHub({
                             {doneLessons.has(lesson.id) ? '✓ ' : ''}
                             {lang === 'vi' ? lesson.titleVi : lesson.titleEn}
                           </strong>
-                          <span>{lesson.level} · {lesson.exercises.length} bài</span>
+                          <span>{localizeLevel(lesson.level, lang)} · {lesson.exercises.length} {lang === 'vi' ? 'bài' : 'drills'}</span>
                         </button>
                       </li>
                     ))}
@@ -931,14 +951,7 @@ export function StudyHub({
             <div className="chip-row" role="group" aria-label="Endgame category filter">
               {(['all', 'Checkmate', 'Pawn', 'Rook', 'Minor', 'Queen'] as const).map((cat) => {
                 const count = cat === 'all' ? endgameExercises.length : endgameExercises.filter((e) => e.category === cat).length
-                const catVi: Record<string, string> = {
-                  Checkmate: 'Chiếu hết',
-                  Pawn: 'Tốt',
-                  Rook: 'Xe',
-                  Minor: 'Quân nhẹ',
-                  Queen: 'Hậu',
-                }
-                const label = cat === 'all' ? t(lang, 'allThemes') : lang === 'vi' ? catVi[cat] : cat
+                const label = cat === 'all' ? t(lang, 'allThemes') : localizeEndgameCategory(cat, lang)
                 return (
                   <button
                     key={cat}
@@ -998,6 +1011,7 @@ export function StudyHub({
                 orientation={humanSide}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive={!egPos.isGameOver() && !egThinking && egPos.turn() === humanSide}
                 onMove={(m) => void handleEndgameMove(m)}
               />
@@ -1036,6 +1050,19 @@ export function StudyHub({
                       {lang === 'vi' ? 'Tự đánh dấu đã ôn' : 'Self-mark reviewed'}
                     </button>
                   </div>
+                  <span className="subtle-text" style={{ fontSize: '0.73rem' }}>
+                    {completed.has(exercise.id)
+                      ? lang === 'vi'
+                        ? '✓ Đã xác thực bằng nước đi (tính vào hồ sơ kỹ năng).'
+                        : '✓ Verified by moves (counts toward skill profile).'
+                      : selfReported.has(exercise.id)
+                        ? lang === 'vi'
+                          ? '○ Mới tự đánh dấu đã ôn — không tính vào điểm kỹ năng cho đến khi thắng/hòa bằng nước đi.'
+                          : '○ Self-marked only — does not count toward skill score until verified by moves.'
+                        : lang === 'vi'
+                          ? 'Chỉ hoàn thành bằng nước đi thực tế mới được tính là đã xác thực.'
+                          : 'Only move-verified completions count as proven skill.'}
+                  </span>
                 </div>
               </section>
 
@@ -1060,7 +1087,7 @@ export function StudyHub({
                             {completed.has(ex.id) ? '✓ ' : selfReported.has(ex.id) ? '○ ' : ''}
                             {lang === 'vi' ? ex.titleVi : ex.titleEn}
                           </strong>
-                          <span>{ex.category} · {ex.difficulty}</span>
+                          <span>{localizeEndgameCategory(ex.category, lang)} · {localizeLevel(ex.difficulty, lang)}</span>
                         </button>
                       </li>
                     ))}
@@ -1107,6 +1134,7 @@ export function StudyHub({
                 orientation={mgPos.turn()}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive={!mgSolved}
                 onMove={(mv) => {
                   const ok = activeMg.acceptableMoves.some(
@@ -1295,6 +1323,7 @@ export function StudyHub({
                 orientation={pracSide}
                 autoQueen={settings.autoQueen}
                 showCoordinates={settings.showCoordinates}
+                language={lang}
                 interactive={!pracPos.isGameOver() && !pracThinking && pracPos.turn() === pracSide}
                 onMove={(m) => void handlePracticeMove(m)}
               />

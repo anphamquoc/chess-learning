@@ -2760,3 +2760,60 @@ textarea:focus-visible {
     animation: none;
   }
 }
+
+/* ---------- Phase 2/3: Accessibility, Data Ownership & Mobile Polish ---------- */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.board-square:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+  z-index: 4;
+}
+
+.ownership-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.ownership-table th,
+.ownership-table td {
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ownership-table th {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ownership-table tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .training-toolbar .btn,
+  .training-toolbar .select,
+  .chip-row .chip {
+    min-height: 2.25rem;
+  }
+  .modal-card {
+    max-height: 92vh;
+  }
+}

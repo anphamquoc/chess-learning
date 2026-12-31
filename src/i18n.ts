@@ -790,3 +790,29 @@ export function translateReason(lang: Language, reason: string): string {
       return reason
   }
 }
+
+export function localizeLevel(level: string, lang: Language): string {
+  const key = level.trim().toLowerCase()
+  if (key === 'beginner' || key === 'basic') return lang === 'vi' ? 'Cơ bản' : 'Beginner'
+  if (key === 'intermediate') return lang === 'vi' ? 'Trung cấp' : 'Intermediate'
+  if (key === 'advanced') return lang === 'vi' ? 'Nâng cao' : 'Advanced'
+  return level
+}
+
+export function localizeEndgameCategory(category: string, lang: Language): string {
+  const viMap: Record<string, string> = {
+    Checkmate: 'Chiếu hết',
+    Pawn: 'Tốt',
+    Rook: 'Xe',
+    Minor: 'Quân nhẹ',
+    Queen: 'Hậu',
+  }
+  const enMap: Record<string, string> = {
+    Checkmate: 'Checkmate',
+    Pawn: 'Pawn',
+    Rook: 'Rook',
+    Minor: 'Minor pieces',
+    Queen: 'Queen',
+  }
+  return (lang === 'vi' ? viMap[category] : enMap[category]) ?? category
+}

@@ -27,6 +27,7 @@ export function GameData({
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [pendingImport, setPendingImport] = useState<{ fileName: string; games: GameRecord[] } | null>(null)
   const request = useRef<AbortController | null>(null)
 
   useEffect(() => () => request.current?.abort(), [])
@@ -57,7 +58,21 @@ export function GameData({
   function importFile(file: File) {
     return task(async () => {
       if (file.size > maxBackupBytes) throw new Error('Backup exceeds 10 MB.')
-      return merge(readBackup(await file.text()))
+      const games = readBackup(await file.text())
+      setPendingImport({ fileName: file.name, games })
+      return language === 'vi'
+        ? `Đã đọc trước ${games.length} ván từ ${file.name}. Bấm Xác nhận để gộp an toàn.`
+        : `Previewed ${games.length} game(s) from ${file.name}. Confirm to safely merge.`
+    })
+  }
+
+  function confirmImportMerge() {
+    if (!pendingImport) return
+    const records = pendingImport.games
+    return task(async () => {
+      const note = await merge(records)
+      setPendingImport(null)
+      return note
     })
   }
 
@@ -163,6 +178,32 @@ export function GameData({
               }}
             />
           </label>
+          {pendingImport && (
+            <div className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <span style={{ fontSize: '0.82rem' }}>
+                {language === 'vi'
+                  ? `Xem trước: ${pendingImport.fileName} (${pendingImport.games.length} ván, schema v1). Gộp an toàn sẽ chỉ cập nhật ván mới hơn.`
+                  : `Preview: ${pendingImport.fileName} (${pendingImport.games.length} games, schema v1). Safe merge only updates newer games.`}
+              </span>
+              <div className="header-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => void confirmImportMerge()}
+                >
+                  {language === 'vi' ? 'Xác nhận gộp' : 'Confirm merge'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setPendingImport(null)}
+                >
+                  {t(language, 'cancel')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

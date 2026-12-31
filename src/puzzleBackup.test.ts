@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { upsertMistake } from './mistakes'
-import { exportPersonalTrainingBackup, importPersonalTrainingBackup } from './puzzleBackup'
+import {
+  exportPersonalTrainingBackup,
+  importPersonalTrainingBackup,
+  previewPersonalTrainingBackup,
+} from './puzzleBackup'
 import { finalizeAttempt, getPuzzleProgress, toggleProgressFavorite } from './puzzleLifecycle'
 import { loadPersonalPuzzles, pinPersonalPuzzle, resetMemoryPuzzleStoreForTests } from './puzzleStore'
 
@@ -63,5 +67,53 @@ describe('puzzleBackup (v5 Phase 6)', () => {
     const secondRestore = await importPersonalTrainingBackup(json, dst)
     expect(secondRestore.mergedAttempts).toBe(0)
     expect(secondRestore.conflictsSkipped).toBe(1)
+
+    const preview = previewPersonalTrainingBackup(json)
+    expect(preview.schemaVersion).toBe(1)
+    expect(preview.attemptsCount).toBe(1)
+    expect(preview.mistakesCount).toBe(1)
+    expect(preview.personalPuzzlesCount).toBe(1)
+  })
+
+  it('supports replace mode and rolls back existing data if restore throws mid-write', async () => {
+    const src = memoryStorage()
+    finalizeAttempt({ attemptId: 'incoming-1', puzzleId: 'p-in', outcome: 'SOLVED', puzzleRating: 1300 }, src)
+    const backupJson = JSON.stringify(await exportPersonalTrainingBackup(src))
+
+    const dst = memoryStorage()
+    finalizeAttempt({ attemptId: 'existing-1', puzzleId: 'p-old', outcome: 'SOLVED', puzzleRating: 1100 }, dst)
+
+    // Replace mode swaps out old attempts cleanly
+    const replaced = await importPersonalTrainingBackup(backupJson, dst, { mode: 'replace' })
+    expect(replaced.mode).toBe('replace')
+    expect(getPuzzleProgress('p-old', dst)).toBeNull()
+    expect(getPuzzleProgress('p-in', dst)?.everSolvedIndependently).toBe(true)
+
+    // Corrupt mid-write should restore snapshot atomically
+    const brokenBackup = JSON.stringify({
+      ...JSON.parse(backupJson),
+      mistakes: [],
+    })
+    let threw = false
+    const failingStorage: Storage = {
+      get length() {
+        return dst.length
+      },
+      clear: () => dst.clear(),
+      getItem: (k) => dst.getItem(k),
+      key: (i) => dst.key(i),
+      removeItem: (k) => dst.removeItem(k),
+      setItem: (k, v) => {
+        if (k === 'gambit-rush-best:v1' && !threw) {
+          threw = true
+          throw new Error('simulated_quota_error')
+        }
+        dst.setItem(k, v)
+      },
+    }
+    await expect(importPersonalTrainingBackup(brokenBackup, failingStorage, { mode: 'replace' })).rejects.toThrow(
+      'simulated_quota_error',
+    )
+    expect(getPuzzleProgress('p-in', dst)?.everSolvedIndependently).toBe(true)
   })
 })

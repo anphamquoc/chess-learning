@@ -19,6 +19,7 @@
     "puzzles:verify-v5": "node scripts/puzzles-etl.mjs verify-v5",
     "puzzles:benchmark": "node scripts/puzzles-etl.mjs benchmark-local",
     "puzzles:publish": "node scripts/r2-publish.mjs",
+    "puzzles:cors": "node scripts/r2-publish.mjs --set-cors",
     "prebuild": "node scripts/copy-engine.mjs",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"

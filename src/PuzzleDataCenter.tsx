@@ -3,7 +3,13 @@ import type { AuthUser } from './authClient'
 import { IconDownload, IconTrash, IconX } from './Icons'
 import { fetchRemoteManifest, fetchRemoteShardBytes, installPack, loadCachedManifest } from './datasetManager'
 import type { V5ReleaseManifest } from './datasetManager'
-import { exportPersonalTrainingBackup, importPersonalTrainingBackup, loadLastBackupAt } from './puzzleBackup'
+import {
+  exportPersonalTrainingBackup,
+  importPersonalTrainingBackup,
+  loadLastBackupAt,
+  previewPersonalTrainingBackup,
+} from './puzzleBackup'
+import type { TrainingBackupPreview } from './puzzleBackup'
 import { generatePuzzles } from './puzzleGenerator'
 import type { GenerateReport, GeneratorTheme } from './puzzleGenerator'
 import { t } from './i18n'
@@ -112,6 +118,12 @@ export function PuzzleDataCenter({
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => loadLastBackupAt())
   const [backupMsg, setBackupMsg] = useState('')
   const [backupErr, setBackupErr] = useState('')
+  const [pendingBackup, setPendingBackup] = useState<{
+    fileName: string
+    jsonText: string
+    preview: TrainingBackupPreview
+    mode: 'merge' | 'replace'
+  } | null>(null)
 
   async function refreshMeta() {
     const [packs, dlJobs, est] = await Promise.all([loadInstalledPacks(), loadDownloadJobs(), getStorageEstimate()])
@@ -327,15 +339,31 @@ export function PuzzleDataCenter({
     }
   }
 
-  async function handleImportBackup(file: File) {
+  async function handleSelectBackupFile(file: File) {
     try {
       const text = await file.text()
-      const res = await importPersonalTrainingBackup(text)
+      const preview = previewPersonalTrainingBackup(text)
+      setPendingBackup({ fileName: file.name, jsonText: text, preview, mode: 'merge' })
+      setBackupErr('')
+      setBackupMsg('')
+    } catch (err) {
+      setPendingBackup(null)
+      setBackupErr(err instanceof Error ? err.message : 'Backup preview failed.')
+    }
+  }
+
+  async function handleConfirmBackupRestore() {
+    if (!pendingBackup) return
+    try {
+      const res = await importPersonalTrainingBackup(pendingBackup.jsonText, undefined, {
+        mode: pendingBackup.mode,
+      })
+      setPendingBackup(null)
       await onReloadPool()
       setBackupMsg(
         lang === 'vi'
-          ? `Đã khôi phục: +${res.mergedAttempts} lượt thử, +${res.mergedMistakes} SRS, +${res.mergedPersonalPuzzles} câu cá nhân (bỏ qua ${res.conflictsSkipped} trùng).`
-          : `Restored: +${res.mergedAttempts} attempts, +${res.mergedMistakes} SRS, +${res.mergedPersonalPuzzles} personal puzzles (skipped ${res.conflictsSkipped} duplicates).`,
+          ? `Đã khôi phục (${res.mode === 'replace' ? 'Thay thế' : 'Gộp'}): +${res.mergedAttempts} lượt thử, +${res.mergedMistakes} SRS, +${res.mergedPersonalPuzzles} câu cá nhân (bỏ qua ${res.conflictsSkipped} trùng).`
+          : `Restored (${res.mode}): +${res.mergedAttempts} attempts, +${res.mergedMistakes} SRS, +${res.mergedPersonalPuzzles} personal puzzles (skipped ${res.conflictsSkipped} duplicates).`,
       )
       setBackupErr('')
     } catch (err) {
@@ -428,16 +456,24 @@ export function PuzzleDataCenter({
                 </div>
               </div>
               <div className="subtle-text" style={{ fontSize: '0.8rem' }}>
-                {lang === 'vi' ? 'Nguồn dữ liệu đang có trên máy:' : 'Installed sources:'}{' '}
+                {lang === 'vi' ? 'Trạng thái nguồn dữ liệu đang hoạt động:' : 'Active dataset sources:'}{' '}
                 {Object.entries(sourceBreakdown)
-                  .map(([src, cnt]) => `${src}: ${cnt}`)
+                  .map(([src, cnt]) => {
+                    const label =
+                      src === 'curated'
+                        ? lang === 'vi' ? 'Curated cục bộ' : 'Local curated'
+                        : src === 'lichess'
+                          ? lang === 'vi' ? 'R2 đã cache' : 'Cached R2'
+                          : src
+                    return `${label}: ${cnt.toLocaleString()}`
+                  })
                   .join(' · ')}
               </div>
               {manifest && (
                 <div className="subtle-text" style={{ fontSize: '0.8rem' }}>
                   {lang === 'vi'
-                    ? `Manifest từ xa (${manifest.releaseId}): ${manifest.totalUnique.toLocaleString()} câu hợp lệ.`
-                    : `Remote manifest (${manifest.releaseId}): ${manifest.totalUnique.toLocaleString()} valid puzzles.`}
+                    ? `Manifest trên server (${manifest.releaseId}): ${manifest.totalUnique.toLocaleString()} câu có thể tải thêm (${totalInstalledShards > 0 ? `đã cache ${totalInstalledShards} mảnh` : 'chưa tải mảnh nào'}).`
+                    : `Remote manifest (${manifest.releaseId}): ${manifest.totalUnique.toLocaleString()} available on server (${totalInstalledShards > 0 ? `${totalInstalledShards} shards cached` : 'no shards cached yet'}).`}
                 </div>
               )}
               {installedPacks.length > 0 && (
@@ -554,12 +590,12 @@ export function PuzzleDataCenter({
                           type="button"
                           className="btn btn-primary btn-sm"
                           disabled={busyPackId === pack.id}
-                          onClick={() => void handleInstallPack(pack.id)}
+                          onClick={() => void handleInstallPack(pack.id, installed?.state === 'PARTIAL' || installed?.state === 'FAILED')}
                         >
-                          {installed?.state === 'PARTIAL'
-                            ? lang === 'vi' ? 'Tiếp tục' : 'Resume'
+                          {installed?.state === 'PARTIAL' || installed?.state === 'FAILED'
+                            ? lang === 'vi' ? 'Thử lại shard lỗi' : 'Retry failed'
                             : installed?.state === 'READY'
-                              ? lang === 'vi' ? 'Cập nhật' : 'Verify'
+                              ? lang === 'vi' ? 'Kiểm tra lại' : 'Verify'
                               : lang === 'vi' ? 'Tải gói' : 'Install'}
                         </button>
                       </li>
@@ -575,12 +611,43 @@ export function PuzzleDataCenter({
               )}
               {jobs.length > 0 && (
                 <div className="field">
-                  <span>{lang === 'vi' ? 'Lịch sử tác vụ tải' : 'Download jobs'}</span>
-                  {jobs.slice(0, 5).map((j) => (
-                    <div key={j.jobId} className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
-                      {j.packId} ({j.state}) — {j.completedShardIds.length} done / {j.failedShardIds.length} failed
-                    </div>
-                  ))}
+                  <span>{lang === 'vi' ? 'Lịch sử tác vụ tải & chẩn đoán' : 'Download jobs & diagnostics'}</span>
+                  {jobs.slice(0, 5).map((j) => {
+                    const errEntries = Object.entries(j.failedShardErrors ?? {})
+                    const canRetry = Boolean(manifest && (j.state === 'PARTIAL' || j.state === 'FAILED') && manifest.packs.some((p) => p.id === j.packId))
+                    return (
+                      <div key={j.jobId} className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', padding: '0.5rem 0.65rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          <span className="mono" style={{ fontSize: '0.75rem' }}>
+                            <strong>{j.packId}</strong> ({j.state}) — {j.completedShardIds.length} done / {j.failedShardIds.length} failed
+                          </span>
+                          {canRetry && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              style={{ minHeight: 'auto', padding: '0.15rem 0.5rem', fontSize: '0.72rem' }}
+                              disabled={busyPackId === j.packId}
+                              onClick={() => void handleInstallPack(j.packId, true)}
+                            >
+                              {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                            </button>
+                          )}
+                        </div>
+                        <span className="subtle-text mono" style={{ fontSize: '0.7rem' }}>
+                          {j.releaseId} · {formatBytes(j.bytesDownloaded)}
+                          {j.lastAttemptAt ? ` · ${j.lastAttemptAt.slice(0, 19).replace('T', ' ')}` : ''}
+                        </span>
+                        {j.error && (
+                          <span className="status-alert" style={{ fontSize: '0.72rem' }}>{j.error}</span>
+                        )}
+                        {errEntries.length > 0 && (
+                          <div className="subtle-text mono" style={{ fontSize: '0.68rem' }}>
+                            {errEntries.slice(0, 3).map(([sid, msg]) => `${sid}: ${msg}`).join(' | ')}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </>
@@ -746,10 +813,56 @@ export function PuzzleDataCenter({
                   onChange={(e) => {
                     const file = e.target.files?.[0]
                     e.target.value = ''
-                    if (file) void handleImportBackup(file)
+                    if (file) void handleSelectBackupFile(file)
                   }}
                 />
               </label>
+              {pendingBackup && (
+                <div className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  <strong style={{ fontSize: '0.85rem' }}>
+                    {lang === 'vi' ? 'Xem trước bản sao lưu' : 'Restore preview'}: {pendingBackup.fileName}
+                  </strong>
+                  <div className="subtle-text mono" style={{ fontSize: '0.75rem' }}>
+                    schema v{pendingBackup.preview.schemaVersion} ·{' '}
+                    {pendingBackup.preview.exportedAt ? pendingBackup.preview.exportedAt.slice(0, 19).replace('T', ' ') : '—'} ·{' '}
+                    {pendingBackup.preview.attemptsCount} attempts · {pendingBackup.preview.mistakesCount} SRS ·{' '}
+                    {pendingBackup.preview.personalPuzzlesCount} personal · {pendingBackup.preview.presetsCount} presets
+                  </div>
+                  <div className="chip-row" role="group" aria-label={lang === 'vi' ? 'Chế độ khôi phục' : 'Restore mode'}>
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-pressed={pendingBackup.mode === 'merge'}
+                      onClick={() => setPendingBackup((prev) => (prev ? { ...prev, mode: 'merge' } : null))}
+                    >
+                      {lang === 'vi' ? 'Gộp an toàn (Merge)' : 'Safe merge'}
+                    </button>
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-pressed={pendingBackup.mode === 'replace'}
+                      onClick={() => setPendingBackup((prev) => (prev ? { ...prev, mode: 'replace' } : null))}
+                    >
+                      {lang === 'vi' ? 'Thay thế dữ liệu luyện tập (Replace)' : 'Replace training data'}
+                    </button>
+                  </div>
+                  {pendingBackup.mode === 'replace' && (
+                    <span className="status-alert" style={{ fontSize: '0.76rem' }}>
+                      {lang === 'vi'
+                        ? 'Cảnh báo: Chế độ Thay thế sẽ xóa lịch sử câu đố/SRS hiện tại và ghi bằng file này (có rollback tự động nếu lỗi).'
+                        : 'Warning: Replace mode swaps existing puzzle/SRS history with this file (rolls back automatically on error).'}
+                    </span>
+                  )}
+                  <div className="header-actions">
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleConfirmBackupRestore()}>
+                      {lang === 'vi' ? 'Xác nhận khôi phục' : 'Confirm restore'}
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPendingBackup(null)}>
+                      {t(lang, 'cancel')}
+                    </button>
+                  </div>
+                </div>
+              )}
               {backupMsg && <p className="status-ok">{backupMsg}</p>}
               {backupErr && <p className="status-alert">{backupErr}</p>}
             </>

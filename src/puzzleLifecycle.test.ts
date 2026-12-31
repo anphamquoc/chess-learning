@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  computeDailyPuzzleSummary,
   finalizeAttempt,
+  formatDailyGoalText,
+  getPuzzleAttemptHistory,
   getPuzzleProgress,
   loadAllProgress,
   loadFinalizedAttempts,
@@ -240,5 +243,33 @@ describe('puzzleLifecycle (v5 Phase 1)', () => {
     expect(after.p2.latestOutcome).toBe(before.p2.latestOutcome)
     expect(after.p3.isFavorite).toBe(true)
     expect(after.p3.attempts).toBe(0)
+  })
+
+  it('distinguishes unique daily solves, repeats, fail-then-solve, goal reached, and day rollover', () => {
+    const store = createMemoryStorage()
+    const day1 = new Date(2026, 11, 30, 9, 0).getTime()
+    const day2 = new Date(2026, 11, 31, 9, 0).getTime()
+
+    finalizeAttempt({ attemptId: 'd1-a', puzzleId: 'p1', outcome: 'FAILED', now: day1 }, store)
+    finalizeAttempt({ attemptId: 'd1-b', puzzleId: 'p1', outcome: 'SOLVED', now: day1 + 1000 }, store)
+    finalizeAttempt({ attemptId: 'd1-c', puzzleId: 'p1', outcome: 'SOLVED', now: day1 + 2000 }, store)
+    const afterRepeat = computeDailyPuzzleSummary(day1 + 5000, store)
+    expect(afterRepeat.uniqueSolvedToday).toBe(1)
+    expect(afterRepeat.attemptsToday).toBe(3)
+    expect(afterRepeat.goalReached).toBe(false)
+    expect(getPuzzleAttemptHistory('p1', store)).toHaveLength(3)
+
+    finalizeAttempt({ attemptId: 'd1-d', puzzleId: 'p2', outcome: 'SOLVED', now: day1 + 3000 }, store)
+    finalizeAttempt({ attemptId: 'd1-e', puzzleId: 'p3', outcome: 'SOLVED', now: day1 + 4000 }, store)
+    finalizeAttempt({ attemptId: 'd1-f', puzzleId: 'p4', outcome: 'SOLVED', now: day1 + 4500 }, store)
+    const exceeded = computeDailyPuzzleSummary(day1 + 6000, store)
+    expect(exceeded.goalReached).toBe(true)
+    expect(exceeded.uniqueSolvedToday).toBe(4)
+    expect(formatDailyGoalText(exceeded, 'vi')).toContain('Đã đạt mục tiêu 3/3 · 4 câu duy nhất hôm nay')
+
+    const nextDay = computeDailyPuzzleSummary(day2, store)
+    expect(nextDay.uniqueSolvedToday).toBe(0)
+    expect(nextDay.attemptsToday).toBe(0)
+    expect(nextDay.uniqueSolvedAllTime).toBe(4)
   })
 })

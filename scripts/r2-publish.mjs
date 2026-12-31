@@ -580,6 +580,93 @@ export async function rollbackLatestPointer({
   return { ok: true, latest }
 }
 
+export async function configureBucketCors({
+  accountId,
+  bucket,
+  accessKeyId,
+  secretAccessKey,
+  allowedOrigins = [
+    'https://chess-learning-azure.vercel.app',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:4173',
+  ],
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!accountId || !bucket || !accessKeyId || !secretAccessKey) {
+    throw new Error('Missing R2 credentials for CORS configuration.')
+  }
+  const originsXml = allowedOrigins
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .map((origin) => `    <AllowedOrigin>${origin.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</AllowedOrigin>`)
+    .join('\n')
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<CORSConfiguration>',
+    '  <CORSRule>',
+    originsXml,
+    '    <AllowedMethod>GET</AllowedMethod>',
+    '    <AllowedMethod>HEAD</AllowedMethod>',
+    '    <AllowedHeader>*</AllowedHeader>',
+    '    <ExposeHeader>ETag</ExposeHeader>',
+    '    <ExposeHeader>Content-Length</ExposeHeader>',
+    '    <ExposeHeader>Content-Type</ExposeHeader>',
+    '    <MaxAgeSeconds>3600</MaxAgeSeconds>',
+    '  </CORSRule>',
+    '</CORSConfiguration>',
+  ].join('\n')
+
+  const body = Buffer.from(xml, 'utf8')
+  const contentMd5 = createHash('md5').update(body).digest('base64')
+  const payloadHash = sha256Hex(body)
+  const region = 'auto'
+  const service = 's3'
+  const host = `${accountId}.r2.cloudflarestorage.com`
+  const { amzDate, dateStamp } = amzTimestamps()
+  const canonicalUri = `/${encodeRfc3986(bucket)}`
+  const canonicalQuery = 'cors='
+  const headers = {
+    'content-md5': contentMd5,
+    'content-type': 'application/xml',
+    host,
+    'x-amz-content-sha256': payloadHash,
+    'x-amz-date': amzDate,
+  }
+  const sortedNames = Object.keys(headers).sort()
+  const canonicalHeaders = sortedNames.map((k) => `${k}:${headers[k]}\n`).join('')
+  const signedHeaders = sortedNames.join(';')
+  const canonicalRequest = ['PUT', canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join('\n')
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n')
+
+  const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp)
+  const kRegion = hmac(kDate, region)
+  const kService = hmac(kRegion, service)
+  const kSigning = hmac(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  const authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+
+  const res = await fetchImpl(`https://${host}${canonicalUri}?cors`, {
+    method: 'PUT',
+    headers: {
+      'content-md5': contentMd5,
+      'content-type': 'application/xml',
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      authorization,
+    },
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '')
+    throw new Error(`R2 PutBucketCors failed (${res.status}): ${errText.slice(0, 240)}`)
+  }
+  return { ok: true, bucket, allowedOrigins }
+}
+
 function getArg(args, name) {
   const idx = args.indexOf(name)
   return idx >= 0 ? args[idx + 1] : undefined
@@ -608,6 +695,21 @@ function loadLocalEnvFile(paths = [join(process.cwd(), '.env.local'), join(proce
 async function main() {
   loadLocalEnvFile()
   const args = process.argv.slice(2)
+  if (args.includes('--set-cors')) {
+    const originsArg = getArg(args, '--origins')
+    const allowedOrigins = originsArg
+      ? originsArg.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined
+    const res = await configureBucketCors({
+      accountId: process.env.R2_ACCOUNT_ID,
+      bucket: process.env.R2_BUCKET,
+      accessKeyId: process.env.R2_ACCESS_KEY_ID,
+      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+      ...(allowedOrigins ? { allowedOrigins } : {}),
+    })
+    console.log(JSON.stringify(res, null, 2))
+    return
+  }
   const rollbackId = getArg(args, '--rollback')
   const mockDir = getArg(args, '--mock-dir')
   if (rollbackId) {
@@ -617,7 +719,7 @@ async function main() {
   }
   const dir = getArg(args, '--dir')
   if (!dir) {
-    console.log('Usage: node scripts/r2-publish.mjs --dir <release-dir> [--release-id <id>] [--dry-run] [--skip-existing] [--fast-verify] [--mock-dir <dir>] [--concurrency 4] | --rollback <release-id> [--mock-dir <dir>]')
+    console.log('Usage: node scripts/r2-publish.mjs --dir <release-dir> [--release-id <id>] [--dry-run] [--skip-existing] [--fast-verify] [--mock-dir <dir>] [--concurrency 4] | --rollback <release-id> [--mock-dir <dir>] | --set-cors [--origins <csv>]')
     process.exitCode = 1
     return
   }

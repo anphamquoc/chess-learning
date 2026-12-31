@@ -9,6 +9,7 @@ import { chessLessons, loadCompletedLessons } from './lessons'
 import { loadCompletedMiddlegame, middlegameScenarios } from './middlegame'
 import { loadCompletedPractice, practiceScenarios } from './practice'
 import { computePuzzleAnalytics } from './puzzleAnalytics'
+import { computeDailyPuzzleSummary, formatDailyGoalText } from './puzzleLifecycle'
 import { builtinPackPuzzles, loadOfflinePuzzlePack } from './puzzlePack'
 import type { PackPuzzle } from './puzzlePack'
 import { translateThemeLabel } from './puzzleReview'
@@ -47,6 +48,7 @@ export function StatsView({
   }, [])
 
   const puzzleStats = useMemo(() => computePuzzleAnalytics(puzzlePool), [puzzlePool])
+  const dailySummary = useMemo(() => computeDailyPuzzleSummary(), [])
   const { heatmap, totalActivities } = useMemo(() => {
     const counts = new Map<string, number>()
     for (const g of games) {
@@ -162,15 +164,24 @@ export function StatsView({
     const lPct = total ? (bucket.loss / total) * 100 : 0
     return (
       <div className="field">
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
           <span>{label}</span>
-          <span className="mono">{wdlText(bucket)}</span>
+          <span className="mono">
+            {wdlText(bucket)} <span className="subtle-text">(n={total})</span>
+          </span>
         </div>
         <div className="wdl-bar">
           <div className="wdl-win" style={{ width: `${wPct}%` }} />
           <div className="wdl-draw" style={{ width: `${dPct}%` }} />
           <div className="wdl-loss" style={{ width: `${lPct}%` }} />
         </div>
+        {total < 5 && (
+          <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+            {language === 'vi'
+              ? `Chưa đủ dữ liệu (${total}/5 ván hoàn thành)`
+              : `Low sample size (${total}/5 completed games)`}
+          </span>
+        )}
       </div>
     )
   }
@@ -319,6 +330,12 @@ export function StatsView({
           </span>
         </div>
         <div className="panel-body">
+          <div className="subtle-text" style={{ fontSize: '0.76rem' }}>
+            {formatDailyGoalText(dailySummary, language)} ·{' '}
+            {language === 'vi'
+              ? 'Nguồn: ván đấu hoàn thành, lượt thử câu đố v2, và bài học/tàn cuộc đã xác thực bằng nước đi (không tính tự đánh dấu).'
+              : 'Source: completed games, finalized v2 puzzle attempts, and move-verified lessons/endgames (excludes self-marked items).'}
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.6rem' }}>
             <div className="stat-card">
               <span className="stat-label">{language === 'vi' ? 'Giải độc lập / Chưa gặp' : 'Indep. solved / Unseen'}</span>

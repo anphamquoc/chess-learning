@@ -314,6 +314,7 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
               orientation={drillSide}
               autoQueen={settings.autoQueen}
               showCoordinates={settings.showCoordinates}
+              language={lang}
               interactive={Boolean(drillLine && drillPly < drillLine.moves.length && drillPos.turn() === drillSide)}
               onMove={handleDrillMove}
             />
@@ -373,6 +374,7 @@ export function Repertoire({ settings, games }: { settings: AppSettings; games: 
               orientation={orientation}
               autoQueen={settings.autoQueen}
               showCoordinates={settings.showCoordinates}
+              language={lang}
               interactive={!position.isGameOver() && moves.length < maxPlies}
               onMove={play}
             />

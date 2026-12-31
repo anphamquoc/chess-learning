@@ -133,13 +133,61 @@ export function createDatasetsHandler({
       if (request.method === 'GET') {
         const url = new URL(request.url)
         const action = url.searchParams.get('action') ?? 'manifest'
-        if (action !== 'manifest') return json({ error: 'unsupported_action' }, 400)
-        const releaseId = url.searchParams.get('releaseId') ?? undefined
-        if (releaseId !== undefined && !SAFE_ID_RE.test(releaseId)) {
-          return json({ error: 'invalid_release_id' }, 400)
+        if (action === 'manifest') {
+          const releaseId = url.searchParams.get('releaseId') ?? undefined
+          if (releaseId !== undefined && !SAFE_ID_RE.test(releaseId)) {
+            return json({ error: 'invalid_release_id' }, 400)
+          }
+          const manifest = await loadVerifiedManifest(config, releaseId)
+          return json({ manifest })
         }
-        const manifest = await loadVerifiedManifest(config, releaseId)
-        return json({ manifest })
+        if (action === 'shard') {
+          const releaseId = url.searchParams.get('releaseId') ?? ''
+          const shardId = url.searchParams.get('shardId') ?? ''
+          if (!SAFE_ID_RE.test(releaseId) || !SAFE_ID_RE.test(shardId)) {
+            return json({ error: 'invalid_shard_request' }, 400)
+          }
+          if (releaseId.includes('..') || shardId.includes('..')) {
+            return json({ error: 'invalid_shard_request' }, 400)
+          }
+          const manifest = await loadVerifiedManifest(config, releaseId)
+          const shard = Array.isArray(manifest?.shards)
+            ? manifest.shards.find((s) => s.id === shardId)
+            : null
+          if (!shard || typeof shard.objectKey !== 'string') {
+            return json({ error: 'shard_not_found' }, 404)
+          }
+          if (!shard.objectKey.startsWith(`puzzles/${manifest.releaseId}/`) || shard.objectKey.includes('..')) {
+            return json({ error: 'invalid_manifest_key' }, 502)
+          }
+          const signed = createPresignedGetUrl({
+            accountId: config.accountId,
+            bucket: config.bucket,
+            accessKeyId: config.accessKeyId,
+            secretAccessKey: config.secretAccessKey,
+            objectKey: shard.objectKey,
+            expiresSeconds: 120,
+          })
+          const upstream = await fetchImpl(signed.url, { signal: AbortSignal.timeout(25_000) })
+          if (!upstream.ok) {
+            return json({ error: 'shard_upstream_unavailable' }, 502)
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer())
+          if (Number.isSafeInteger(shard.compressedBytes) && buf.byteLength !== shard.compressedBytes) {
+            return json({ error: 'shard_size_mismatch' }, 502)
+          }
+          return new Response(buf, {
+            status: 200,
+            headers: {
+              'content-type': 'application/gzip',
+              'content-length': String(buf.byteLength),
+              'cache-control': 'private, max-age=3600',
+              'x-content-type-options': 'nosniff',
+              'x-gambit-shard-sha256': shard.sha256 ?? '',
+            },
+          })
+        }
+        return json({ error: 'unsupported_action' }, 400)
       }
 
       const parsed = await readJsonBody(request)

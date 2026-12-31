@@ -8,6 +8,7 @@ import { buildAdaptiveDailyPlan } from './insights'
 import { chessLessons, loadCompletedLessons } from './lessons'
 import { loadMistakes } from './mistakes'
 import { loadCompletedPractice, practiceScenarios } from './practice'
+import { computeDailyPuzzleSummary, formatDailyGoalText } from './puzzleLifecycle'
 import { reviewSummary } from './reviewStats'
 import type { Language } from './settings'
 import { dailyGoal, getTrainingPlan, getTrainingStreak, loadAttempts, loadPuzzleRating } from './trainingData'
@@ -66,16 +67,22 @@ export function Dashboard({
     return { total: games.length, completed, activeCount, wins, draws, losses, unfinished }
   }, [games])
 
-  const { plan, streak, puzzleRating } = useMemo(() => {
+  const { plan, dailySummary, streak, puzzleRating } = useMemo(() => {
     try {
       const attempts = loadAttempts()
       return {
         plan: getTrainingPlan(attempts),
+        dailySummary: computeDailyPuzzleSummary(),
         streak: getTrainingStreak(attempts),
         puzzleRating: loadPuzzleRating(),
       }
     } catch {
-      return { plan: { solvedToday: 0, due: [], weaknesses: [] }, streak: 0, puzzleRating: 1200 }
+      return {
+        plan: { solvedToday: 0, due: [], weaknesses: [] },
+        dailySummary: computeDailyPuzzleSummary(),
+        streak: 0,
+        puzzleRating: 1200,
+      }
     }
   }, [])
 
@@ -103,7 +110,7 @@ export function Dashboard({
   const winPct = stats.completed ? (stats.wins / stats.completed) * 100 : 0
   const drawPct = stats.completed ? (stats.draws / stats.completed) * 100 : 0
   const lossPct = stats.completed ? (stats.losses / stats.completed) * 100 : 0
-  const puzzlePct = Math.min(100, (plan.solvedToday / dailyGoal) * 100)
+  const puzzlePct = Math.min(100, (dailySummary.uniqueSolvedToday / dailyGoal) * 100)
 
   return (
     <div className="page-container">
@@ -218,13 +225,18 @@ export function Dashboard({
         </div>
         <div className="panel-body">
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
               <span>{t(language, 'statDailyPuzzles')}</span>
-              <strong className="mono">{plan.solvedToday}/{dailyGoal}</strong>
+              <strong className="mono">{formatDailyGoalText(dailySummary, language)}</strong>
             </div>
             <div className="progress-track" aria-hidden="true">
               <div className="progress-fill" style={{ width: `${puzzlePct}%` }} />
             </div>
+            <span className="subtle-text" style={{ fontSize: '0.73rem' }}>
+              {language === 'vi'
+                ? 'Mục tiêu đếm câu duy nhất giải trong ngày (làm lại câu cũ được lưu trong lịch sử lượt thử).'
+                : 'Daily goal counts unique puzzles solved today (repeats stay in attempt history).'}
+            </span>
             <ul className="list-stack">
               {dailyPlanBlocks.map((block) => (
                 <li key={block.id} className="kv-row" style={{ gap: '0.75rem', alignItems: 'center' }}>
