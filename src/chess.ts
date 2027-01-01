@@ -1,6 +1,7 @@
 import { Chess, type PieceSymbol, type Square } from 'chess.js'
 import { clockAfterMove, pauseClock, timeLeft } from './clock'
 import type { GameClock } from './clock'
+import { sanitizeFenCastling } from './fenValidation'
 
 export type { Square } from 'chess.js'
 
@@ -69,7 +70,7 @@ export function createGame(): GameRecord {
 }
 
 export function buildPosition(record: GameRecord, ply = record.moves.length): Chess {
-  const position = record.startingFen ? new Chess(record.startingFen) : new Chess()
+  const position = record.startingFen ? new Chess(sanitizeFenCastling(record.startingFen)) : new Chess()
 
   for (const move of record.moves.slice(0, Math.max(0, ply))) {
     position.move(move)
@@ -93,6 +94,15 @@ export function playMove(record: GameRecord, move: MoveInput, now = Date.now()):
     .some((candidate) => candidate.to === move.to && candidate.promotion === move.promotion)
 
   if (!isLegal) return null
+
+  // Defense-in-depth: never permit castling if the matching same-color rook is missing.
+  const movingPiece = position.get(move.from)
+  if (movingPiece?.type === 'k' && Math.abs(move.from.charCodeAt(0) - move.to.charCodeAt(0)) === 2) {
+    const rookSquare: Square =
+      move.to === 'g1' ? 'h1' : move.to === 'c1' ? 'a1' : move.to === 'g8' ? 'h8' : 'a8'
+    const rook = position.get(rookSquare)
+    if (!rook || rook.type !== 'r' || rook.color !== movingPiece.color) return null
+  }
 
   position.move(move)
   let nextClock = clock && clockAfterMove(clock, position.turn() === 'w' ? 'b' : 'w', now)

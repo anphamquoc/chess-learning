@@ -2,7 +2,7 @@ import { Chess, type PieceSymbol, type Square } from 'chess.js'
 import { useMemo, useState } from 'react'
 import { PieceSvg } from './ChessPieces'
 import type { Color } from './chess'
-import { validateFenWithReason } from './fenValidation'
+import { computeValidCastlingMask, formatCastlingMask, validateFenWithReason } from './fenValidation'
 import { t } from './i18n'
 import { IconCheck, IconCopy, IconFlip, IconPlay, IconRefresh, IconReview, IconTrash, IconX } from './Icons'
 import type { AppSettings } from './settings'
@@ -129,9 +129,15 @@ export function PositionEditor({
   const [copied, setCopied] = useState(false)
   const [status, setStatus] = useState('')
 
-  const castlingStr =
-    `${castling.K ? 'K' : ''}${castling.Q ? 'Q' : ''}${castling.k ? 'k' : ''}${castling.q ? 'q' : ''}` || '-'
-  const fen = `${boardToPlacement(grid)} ${turn} ${castlingStr} - 0 1`
+  const placement = useMemo(() => boardToPlacement(grid), [grid])
+  const validCastlingMask = useMemo(() => computeValidCastlingMask(placement), [placement])
+  const castlingStr = formatCastlingMask({
+    K: castling.K && validCastlingMask.K,
+    Q: castling.Q && validCastlingMask.Q,
+    k: castling.k && validCastlingMask.k,
+    q: castling.q && validCastlingMask.q,
+  })
+  const fen = `${placement} ${turn} ${castlingStr} - 0 1`
 
   const isValid = useMemo(() => {
     try {
@@ -162,12 +168,17 @@ export function PositionEditor({
   }
 
   function clickSquare(row: number, col: number) {
-    setGrid((prev) => {
-      const next = prev.map((r) => [...r])
-      if (tool.kind === 'erase') next[row][col] = null
-      else next[row][col] = { color: tool.color, type: tool.type }
-      return next
-    })
+    const next = grid.map((r) => [...r])
+    if (tool.kind === 'erase') next[row][col] = null
+    else next[row][col] = { color: tool.color, type: tool.type }
+    const mask = computeValidCastlingMask(boardToPlacement(next))
+    setGrid(next)
+    setCastling((prev) => ({
+      K: prev.K && mask.K,
+      Q: prev.Q && mask.Q,
+      k: prev.k && mask.k,
+      q: prev.q && mask.q,
+    }))
     setStatus('')
   }
 
@@ -300,7 +311,11 @@ export function PositionEditor({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => setGrid(Array.from({ length: 8 }, () => Array(8).fill(null)))}
+                onClick={() => {
+                  setGrid(Array.from({ length: 8 }, () => Array(8).fill(null)))
+                  setCastling({ K: false, Q: false, k: false, q: false })
+                  setStatus('')
+                }}
               >
                 <IconTrash size={14} />
                 {t(lang, 'clearBoard')}
@@ -342,17 +357,31 @@ export function PositionEditor({
               <div className="field">
                 <span>{t(lang, 'castlingRights')}</span>
                 <div className="chip-row">
-                  {(['K', 'Q', 'k', 'q'] as const).map((flag) => (
-                    <button
-                      key={flag}
-                      type="button"
-                      className="chip mono"
-                      aria-pressed={castling[flag]}
-                      onClick={() => setCastling((c) => ({ ...c, [flag]: !c[flag] }))}
-                    >
-                      {flag}
-                    </button>
-                  ))}
+                  {(['K', 'Q', 'k', 'q'] as const).map((flag) => {
+                    const allowed = validCastlingMask[flag]
+                    const pressed = castling[flag] && allowed
+                    const hint =
+                      flag === 'K'
+                        ? lang === 'vi' ? 'Cần Vua Trắng ở e1 và Xe Trắng ở h1' : 'Requires White King on e1 and Rook on h1'
+                        : flag === 'Q'
+                          ? lang === 'vi' ? 'Cần Vua Trắng ở e1 và Xe Trắng ở a1' : 'Requires White King on e1 and Rook on a1'
+                          : flag === 'k'
+                            ? lang === 'vi' ? 'Cần Vua Đen ở e8 và Xe Đen ở h8' : 'Requires Black King on e8 and Rook on h8'
+                            : lang === 'vi' ? 'Cần Vua Đen ở e8 và Xe Đen ở a8' : 'Requires Black King on e8 and Rook on a8'
+                    return (
+                      <button
+                        key={flag}
+                        type="button"
+                        className="chip mono"
+                        disabled={!allowed}
+                        aria-pressed={pressed}
+                        title={allowed ? undefined : hint}
+                        onClick={() => setCastling((c) => ({ ...c, [flag]: !c[flag] }))}
+                      >
+                        {flag}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 

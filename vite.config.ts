@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -233,4 +234,19 @@ function offlineApp(): Plugin {
   }
 }
 
-export default defineConfig({ plugins: [copyEnginePlugin(), localApiDev(), offlineApp()] })
+function resolveAppBuildId(): string {
+  const envSha = process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA
+  if (envSha && /^[0-9a-f]{7,40}$/i.test(envSha)) return envSha.slice(0, 7)
+  try {
+    return execSync('git rev-parse --short HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'dev'
+  } catch {
+    return 'dev'
+  }
+}
+
+export default defineConfig({
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(resolveAppBuildId()),
+  },
+  plugins: [copyEnginePlugin(), localApiDev(), offlineApp()],
+})

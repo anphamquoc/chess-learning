@@ -7,7 +7,8 @@ export async function registerOfflineApp(): Promise<void> {
 
   const base = new URL(import.meta.env.BASE_URL, window.location.href)
   try {
-    await navigator.serviceWorker.register(new URL('service-worker.js', base), { updateViaCache: 'none' })
+    const reg = await navigator.serviceWorker.register(new URL('service-worker.js', base), { updateViaCache: 'none' })
+    void reg.update()
   } catch (error) {
     console.warn('Gambit Journal could not enable offline launch.', error)
   }

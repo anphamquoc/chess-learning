@@ -8,7 +8,7 @@ import { buildPosition, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput, Square } from './chess'
 import { createEngine, localizeEngineError } from './engine'
 import type { EngineLine, EngineResult } from './engine'
-import { validateFenWithReason } from './fenValidation'
+import { sanitizeFenCastling, validateFenWithReason } from './fenValidation'
 import { t } from './i18n'
 import {
   IconCheck,
@@ -87,7 +87,7 @@ export function Review({
   const [phaseFilter, setPhaseFilter] = useState<GamePhase | null>(null)
 
   // Free analysis sandbox state
-  const startSandboxFen = initialFen ?? buildPosition(game, game.moves.length).fen()
+  const startSandboxFen = sanitizeFenCastling(initialFen ?? buildPosition(game, game.moves.length).fen())
   const [sandboxBaseFen, setSandboxBaseFen] = useState(startSandboxFen)
   const [sandboxMoves, setSandboxMoves] = useState<MoveInput[]>([])
   const [sandboxFenInput, setSandboxFenInput] = useState(startSandboxFen)
@@ -114,7 +114,7 @@ export function Review({
 
   const sandboxPos = useMemo(() => {
     try {
-      const c = new Chess(sandboxBaseFen)
+      const c = new Chess(sanitizeFenCastling(sandboxBaseFen))
       for (const m of sandboxMoves) c.move(m)
       return c
     } catch {

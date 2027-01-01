@@ -8,6 +8,89 @@ export interface FenValidationResult {
   kind?: 'format' | 'position'
 }
 
+export interface CastlingMask {
+  K: boolean
+  Q: boolean
+  k: boolean
+  q: boolean
+}
+
+function parsePlacementGrid(placement: string): Array<Array<string | null>> | null {
+  const ranks = placement.split('/')
+  if (ranks.length !== 8) return null
+  const grid: Array<Array<string | null>> = []
+  for (const rank of ranks) {
+    const row: Array<string | null> = []
+    for (const ch of rank) {
+      if (/[1-8]/.test(ch)) {
+        const count = Number(ch)
+        for (let i = 0; i < count; i += 1) row.push(null)
+      } else if (/[pnbrqkPNBRQK]/.test(ch)) {
+        row.push(ch)
+      } else {
+        return null
+      }
+    }
+    if (row.length !== 8) return null
+    grid.push(row)
+  }
+  return grid
+}
+
+/**
+ * Computes which castling rights are structurally possible from King/Rook home squares:
+ * - White King on e1 ([7][4]) + Rook on h1 ([7][7]) for `K`, a1 ([7][0]) for `Q`.
+ * - Black King on e8 ([0][4]) + Rook on h8 ([0][7]) for `k`, a8 ([0][0]) for `q`.
+ */
+export function computeValidCastlingMask(placement: string): CastlingMask {
+  const grid = parsePlacementGrid(placement)
+  if (!grid) return { K: false, Q: false, k: false, q: false }
+  const whiteKingHome = grid[7][4] === 'K'
+  const blackKingHome = grid[0][4] === 'k'
+  return {
+    K: whiteKingHome && grid[7][7] === 'R',
+    Q: whiteKingHome && grid[7][0] === 'R',
+    k: blackKingHome && grid[0][7] === 'r',
+    q: blackKingHome && grid[0][0] === 'r',
+  }
+}
+
+export function formatCastlingMask(mask: CastlingMask): string {
+  return `${mask.K ? 'K' : ''}${mask.Q ? 'Q' : ''}${mask.k ? 'k' : ''}${mask.q ? 'q' : ''}` || '-'
+}
+
+export function getInvalidCastlingFlags(placement: string, castling: string): Array<keyof CastlingMask> {
+  if (!castling || castling === '-') return []
+  const mask = computeValidCastlingMask(placement)
+  const invalid: Array<keyof CastlingMask> = []
+  for (const flag of ['K', 'Q', 'k', 'q'] as const) {
+    if (castling.includes(flag) && !mask[flag]) invalid.push(flag)
+  }
+  return invalid
+}
+
+/**
+ * Strips impossible castling flags (missing King or same-color Rook on home square)
+ * from a FEN string without throwing. Idempotent and safe for legacy/stored positions.
+ */
+export function sanitizeFenCastling(fen: string): string {
+  const trimmed = fen.trim()
+  const parts = trimmed.split(/\s+/)
+  if (parts.length !== 6) return fen
+  const mask = computeValidCastlingMask(parts[0])
+  const current = parts[2]
+  if (current === '-') return trimmed
+  const sanitized = formatCastlingMask({
+    K: current.includes('K') && mask.K,
+    Q: current.includes('Q') && mask.Q,
+    k: current.includes('k') && mask.k,
+    q: current.includes('q') && mask.q,
+  })
+  if (sanitized === current) return trimmed
+  parts[2] = sanitized
+  return parts.join(' ')
+}
+
 /**
  * Validates a FEN string and returns a clear, localized reason distinguishing
  * syntax/structural issues from chess-position legality issues.
@@ -59,7 +142,7 @@ export function validateFenWithReason(raw: string, lang: Language): FenValidatio
     }
   }
 
-  if (!/^(?:-|[KQkq]{1,4})$/.test(castling)) {
+  if (!/^(?:-|[KQkq]{1,4})$/.test(castling) || (castling !== '-' && new Set(castling).size !== castling.length)) {
     return {
       ok: false,
       kind: 'format',
@@ -134,6 +217,18 @@ export function validateFenWithReason(raw: string, lang: Language): FenValidatio
         lang === 'vi'
           ? 'FEN không hợp lệ: không thể có quân Tốt trên hàng 1 hoặc hàng 8.'
           : 'Invalid FEN: pawns cannot be placed on the 1st or 8th rank.',
+    }
+  }
+
+  const invalidCastling = getInvalidCastlingFlags(placement, castling)
+  if (invalidCastling.length > 0) {
+    return {
+      ok: false,
+      kind: 'position',
+      error:
+        lang === 'vi'
+          ? `FEN không hợp lệ: quyền nhập thành (${invalidCastling.join(', ')}) không khớp với vị trí Vua/Xe (thiếu Vua hoặc Xe cùng màu ở ô gốc).`
+          : `Invalid FEN: castling rights (${invalidCastling.join(', ')}) do not match King/Rook placement (missing same-color King or Rook on home square).`,
     }
   }
 

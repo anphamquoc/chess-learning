@@ -51,7 +51,7 @@ import {
   saveTrainingPreferences,
   saveTrainingPreset,
 } from './trainingFilters'
-import { appStorage } from './remoteStorage'
+import { appStorage, flushPendingProgress } from './remoteStorage'
 import type {
   AttemptStatus,
   LengthFilter,
@@ -683,6 +683,8 @@ export function Training({
 
   function applyFilterChanges(nextFilters: TrainingFilters) {
     const statusChanged = nextFilters.status !== filters.status
+    saveTrainingFilters(nextFilters)
+    void flushPendingProgress({ keepalive: true })
     setFilters(nextFilters)
     if (statusChanged || !userInteractedRef.current || solved || !active) {
       loadNext(nextFilters, new Set(), false)

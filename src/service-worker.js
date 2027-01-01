@@ -10,7 +10,12 @@ const engineCache = `${cachePrefix}engine-v1`
 
 self.addEventListener('install', (event) => {
   const requests = shellFiles.map((url) => new Request(url, { cache: 'reload' }))
-  event.waitUntil(caches.open(shellCache).then((cache) => cache.addAll(requests)))
+  event.waitUntil(
+    caches
+      .open(shellCache)
+      .then((cache) => cache.addAll(requests))
+      .then(() => self.skipWaiting()),
+  )
 })
 
 self.addEventListener('activate', (event) => {
@@ -25,6 +30,25 @@ self.addEventListener('activate', (event) => {
 async function serveShell(url, fallback) {
   const cached = await caches.match(url, { cacheName: shellCache })
   return cached ?? fetch(fallback)
+}
+
+async function serveNavigate(url, request) {
+  try {
+    const response = await fetch(request, { cache: 'no-store' })
+    if (response.ok) {
+      try {
+        const cache = await caches.open(shellCache)
+        await cache.put(url, response.clone())
+      } catch {
+        // Ignore quota errors; return fresh response online.
+      }
+      return response
+    }
+  } catch {
+    // Offline or network error: fall back to cached shell.
+  }
+  const cached = await caches.match(url, { cacheName: shellCache })
+  return cached ?? fetch(request)
 }
 
 async function serveEngine(request, extension) {
@@ -51,7 +75,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== scope.origin) return
 
   if (request.mode === 'navigate' && (url.pathname === scope.pathname || url.pathname === new URL(shellPath).pathname)) {
-    event.respondWith(serveShell(shellPath, request))
+    event.respondWith(serveNavigate(shellPath, request))
   } else if (installedFiles.has(url.href)) {
     event.respondWith(serveShell(url.href, request))
   } else if (url.pathname.startsWith(enginePath)) {

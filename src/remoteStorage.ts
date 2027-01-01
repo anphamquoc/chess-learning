@@ -393,6 +393,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       void flushPendingProgress({ keepalive: true })
     }
   })
+  window.addEventListener('beforeunload', () => {
+    if (syncEnabled && hasPendingChanges(pending)) {
+      void flushPendingProgress({ keepalive: true })
+    }
+  })
   window.addEventListener('pagehide', () => {
     if (syncEnabled && hasPendingChanges(pending)) {
       void flushPendingProgress({ keepalive: true })

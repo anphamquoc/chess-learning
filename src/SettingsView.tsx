@@ -227,6 +227,9 @@ export function Settings({ settings, user = null, onOpenAuth, onChange, onUpdate
               </tbody>
             </table>
           </div>
+          <p className="subtle-text mono" data-testid="app-build-id" style={{ fontSize: '0.72rem', margin: '0.5rem 0 0' }}>
+            {lang === 'vi' ? `Phiên bản build: ${__APP_BUILD_ID__}` : `Build: ${__APP_BUILD_ID__}`}
+          </p>
         </div>
       </section>
     </div>

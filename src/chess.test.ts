@@ -327,6 +327,45 @@ describe('local chess games', () => {
     expect(classifyPersonalGameResult(asBlackLoss)).toBe('loss')
 
     const asBlackDraw = importGamePgn('[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2', 'vi', 'b')
+    expect(asBlackDraw.playerColor).toBe('b')
     expect(classifyPersonalGameResult(asBlackDraw)).toBe('draw')
+  })
+
+  it('blocks illegal castling when startingFen has bogus castling flags without matching rooks (GJ16-01)', () => {
+    const missingWhiteRooks: GameRecord = {
+      ...createGame(),
+      startingFen: '4k3/8/8/8/8/8/4P3/4K3 w KQkq - 0 1',
+    }
+    expect(playMove(missingWhiteRooks, { from: 'e1', to: 'g1' })).toBeNull()
+    expect(playMove(missingWhiteRooks, { from: 'e1', to: 'c1' })).toBeNull()
+
+    const missingBlackRooks: GameRecord = {
+      ...createGame(),
+      startingFen: '4k3/8/8/8/8/8/4P3/4K3 b KQkq - 0 1',
+    }
+    expect(playMove(missingBlackRooks, { from: 'e8', to: 'g8' })).toBeNull()
+    expect(playMove(missingBlackRooks, { from: 'e8', to: 'c8' })).toBeNull()
+
+    // Positive controls: both colors, both sides with matching rooks
+    const validAll: GameRecord = {
+      ...createGame(),
+      startingFen: 'r3k2r/8/8/8/8/8/4P3/R3K2R w KQkq - 0 1',
+    }
+    expect(buildPosition(playMove(validAll, { from: 'e1', to: 'g1' })!).fen()).toBe(
+      'r3k2r/8/8/8/8/8/4P3/R4RK1 b kq - 1 1',
+    )
+    expect(buildPosition(playMove(validAll, { from: 'e1', to: 'c1' })!).fen()).toBe(
+      'r3k2r/8/8/8/8/8/4P3/2KR3R b kq - 1 1',
+    )
+    const validBlack: GameRecord = {
+      ...createGame(),
+      startingFen: 'r3k2r/8/8/8/8/8/4P3/R3K2R b KQkq - 0 1',
+    }
+    expect(buildPosition(playMove(validBlack, { from: 'e8', to: 'g8' })!).fen()).toBe(
+      'r4rk1/8/8/8/8/8/4P3/R3K2R w KQ - 1 2',
+    )
+    expect(buildPosition(playMove(validBlack, { from: 'e8', to: 'c8' })!).fen()).toBe(
+      '2kr3r/8/8/8/8/8/4P3/R3K2R w KQ - 1 2',
+    )
   })
 })
