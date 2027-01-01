@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   agreeDraw,
+  buildMoveTableRows,
   buildPosition,
   classifyPersonalGameResult,
   createGame,
   exportGamePgn,
   gameOutcome,
+  getGameStartMeta,
   getMaterialState,
+  getMoveAttribution,
   importGamePgn,
   playMove,
   resign,
@@ -367,5 +370,47 @@ describe('local chess games', () => {
     expect(buildPosition(playMove(validBlack, { from: 'e8', to: 'c8' })!).fen()).toBe(
       '2kr3r/8/8/8/8/8/4P3/R3K2R w KQ - 1 2',
     )
+  })
+
+  it('attributes move colors and fullmove numbers correctly from custom Black/White starting FENs (GJ19-01)', () => {
+    const blackStart = {
+      startingFen: 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2',
+    }
+    const metaB = getGameStartMeta(blackStart)
+    expect(metaB).toEqual({ turn: 'b', fullmove: 2 })
+    expect(getMoveAttribution(metaB, 0)).toEqual({ color: 'b', moveNumber: 2 })
+    expect(buildMoveTableRows(1, metaB)).toEqual([{ moveNumber: 2, whitePly: null, blackPly: 0 }])
+
+    // Multi-ply starting from Black at move 10
+    const blackMove10 = getGameStartMeta({
+      startingFen: '4k3/8/8/8/8/8/4P3/4K3 b - - 0 10',
+    })
+    expect(getMoveAttribution(blackMove10, 0)).toEqual({ color: 'b', moveNumber: 10 })
+    expect(getMoveAttribution(blackMove10, 1)).toEqual({ color: 'w', moveNumber: 11 })
+    expect(getMoveAttribution(blackMove10, 2)).toEqual({ color: 'b', moveNumber: 11 })
+    expect(buildMoveTableRows(3, blackMove10)).toEqual([
+      { moveNumber: 10, whitePly: null, blackPly: 0 },
+      { moveNumber: 11, whitePly: 1, blackPly: 2 },
+    ])
+
+    // White start with custom fullmove != 1
+    const whiteMove15 = getGameStartMeta({
+      startingFen: '4k3/8/8/8/8/8/4P3/4K3 w - - 0 15',
+    })
+    expect(getMoveAttribution(whiteMove15, 0)).toEqual({ color: 'w', moveNumber: 15 })
+    expect(getMoveAttribution(whiteMove15, 1)).toEqual({ color: 'b', moveNumber: 15 })
+    expect(getMoveAttribution(whiteMove15, 2)).toEqual({ color: 'w', moveNumber: 16 })
+    expect(buildMoveTableRows(3, whiteMove15)).toEqual([
+      { moveNumber: 15, whitePly: 0, blackPly: 1 },
+      { moveNumber: 16, whitePly: 2, blackPly: null },
+    ])
+
+    // Standard start
+    const std = getGameStartMeta({})
+    expect(std).toEqual({ turn: 'w', fullmove: 1 })
+    expect(buildMoveTableRows(4, std)).toEqual([
+      { moveNumber: 1, whitePly: 0, blackPly: 1 },
+      { moveNumber: 2, whitePly: 2, blackPly: 3 },
+    ])
   })
 })

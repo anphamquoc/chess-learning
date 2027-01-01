@@ -33,17 +33,131 @@ const PROGRESS_V2_KEY = 'gambit-puzzle-progress:v2'
 const LEDGER_V2_KEY = 'gambit-rating-ledger:v2'
 const MISTAKE_PREFIX = 'gambit-mistakes:v1:'
 const DEBOUNCE_MS = 350
+const PENDING_DB_NAME = 'gambit-pending-sync-v1'
+const PENDING_STORE_NAME = 'kv_outbox'
+
+interface DurableKvEntry {
+  id: string // `${userId}:${key}`
+  userId: string
+  key: string
+  value: string | null
+  deleted: boolean
+  updatedAt: number
+}
 
 const mem = new Map<string, string>()
 let syncEnabled = false
+let activeUserId: string | null = null
 let hydrating = false
 let syncState: ProgressSyncState = 'guest'
 let lastSyncedAt: string | null = null
 let lastSyncError: string | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let inFlightFlush: Promise<boolean> | null = null
+const pendingKvTimestamps = new Map<string, number>()
 const listeners = new Set<(state: ProgressSyncState) => void>()
 const metaListeners = new Set<(meta: ProgressSyncMeta) => void>()
+
+function openPendingDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(PENDING_DB_NAME, 1)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains(PENDING_STORE_NAME)) {
+          db.createObjectStore(PENDING_STORE_NAME, { keyPath: 'id' })
+        }
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function persistDurableKv(userId: string, key: string, value: string | null, deleted: boolean, updatedAt: number): Promise<void> {
+  const db = await openPendingDb()
+  if (!db) return
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(PENDING_STORE_NAME, 'readwrite')
+      const entry: DurableKvEntry = { id: `${userId}:${key}`, userId, key, value, deleted, updatedAt }
+      tx.objectStore(PENDING_STORE_NAME).put(entry)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    })
+  } finally {
+    db.close()
+  }
+}
+
+async function loadDurableKvForUser(userId: string): Promise<DurableKvEntry[]> {
+  const db = await openPendingDb()
+  if (!db) return []
+  try {
+    return await new Promise<DurableKvEntry[]>((resolve) => {
+      const tx = db.transaction(PENDING_STORE_NAME, 'readonly')
+      const req = tx.objectStore(PENDING_STORE_NAME).getAll()
+      req.onsuccess = () => {
+        const rows = (req.result as DurableKvEntry[] | undefined) ?? []
+        resolve(rows.filter((r) => r && r.userId === userId))
+      }
+      req.onerror = () => resolve([])
+    })
+  } finally {
+    db.close()
+  }
+}
+
+async function removeDurableKvIfNotNewer(userId: string, flushed: Array<{ key: string; updatedAt: number }>): Promise<void> {
+  if (!flushed.length) return
+  const db = await openPendingDb()
+  if (!db) return
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(PENDING_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(PENDING_STORE_NAME)
+      for (const item of flushed) {
+        const id = `${userId}:${item.key}`
+        const getReq = store.get(id)
+        getReq.onsuccess = () => {
+          const existing = getReq.result as DurableKvEntry | undefined
+          if (existing && existing.updatedAt <= item.updatedAt) {
+            store.delete(id)
+          }
+        }
+      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    })
+  } finally {
+    db.close()
+  }
+}
+
+async function clearDurableKvForUser(userId: string): Promise<void> {
+  const db = await openPendingDb()
+  if (!db) return
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(PENDING_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(PENDING_STORE_NAME)
+      const req = store.getAll()
+      req.onsuccess = () => {
+        const rows = (req.result as DurableKvEntry[] | undefined) ?? []
+        for (const r of rows) {
+          if (r?.userId === userId) store.delete(r.id)
+        }
+      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    })
+  } finally {
+    db.close()
+  }
+}
 
 function emptyDelta(): PendingDelta {
   return {
@@ -172,6 +286,9 @@ function queueSet(key: string, value: string): void {
     }
     pending.setKv[key] = value
     pending.deleteKv.delete(key)
+    const now = Date.now()
+    pendingKvTimestamps.set(key, now)
+    if (activeUserId) void persistDurableKv(activeUserId, key, value, false, now)
     scheduleFlush()
   } catch {
     // Ignore unparseable transient writes.
@@ -191,6 +308,9 @@ function queueDelete(key: string): void {
   }
   delete pending.setKv[key]
   pending.deleteKv.add(key)
+  const now = Date.now()
+  pendingKvTimestamps.set(key, now)
+  if (activeUserId) void persistDurableKv(activeUserId, key, null, true, now)
   scheduleFlush()
 }
 
@@ -228,8 +348,9 @@ export function queuePersonalPuzzleSync(puzzle: { id: string } & Record<string, 
   scheduleFlush()
 }
 
-export function setProgressSyncEnabled(enabled: boolean): void {
+export function setProgressSyncEnabled(enabled: boolean, userId?: string | null): void {
   syncEnabled = enabled
+  activeUserId = enabled ? (userId ?? activeUserId ?? 'default') : null
   if (!enabled) {
     if (flushTimer !== null) {
       clearTimeout(flushTimer)
@@ -246,9 +367,12 @@ export function clearAppStorage(): void {
     clearTimeout(flushTimer)
     flushTimer = null
   }
+  const prevUser = activeUserId
   mem.clear()
   pending = emptyDelta()
+  pendingKvTimestamps.clear()
   lastSyncError = null
+  if (prevUser) void clearDurableKvForUser(prevUser)
   if (!syncEnabled) lastSyncedAt = null
   setSyncState(syncEnabled ? 'synced' : 'guest')
 }
@@ -267,6 +391,14 @@ export async function flushPendingProgress(options: { keepalive?: boolean } = {}
 
   const batch = pending
   pending = emptyDelta()
+  const flushedKv: Array<{ key: string; updatedAt: number }> = []
+  for (const key of Object.keys(batch.setKv)) {
+    flushedKv.push({ key, updatedAt: pendingKvTimestamps.get(key) ?? Date.now() })
+  }
+  for (const key of batch.deleteKv) {
+    flushedKv.push({ key, updatedAt: pendingKvTimestamps.get(key) ?? Date.now() })
+  }
+  const userIdSnapshot = activeUserId
   const body = JSON.stringify({
     attempts: Array.from(batch.attempts.values()),
     progress: batch.progress,
@@ -289,6 +421,9 @@ export async function flushPendingProgress(options: { keepalive?: boolean } = {}
         ...(options.keepalive ? { keepalive: true } : {}),
       })
       if (!res.ok) throw new Error(`Progress sync failed (${res.status})`)
+      if (userIdSnapshot && flushedKv.length > 0) {
+        void removeDurableKvIfNotNewer(userIdSnapshot, flushedKv)
+      }
       lastSyncedAt = new Date().toISOString()
       lastSyncError = null
       setSyncState(hasPendingChanges(pending) ? 'saving' : 'synced')
@@ -363,6 +498,24 @@ export async function hydrateProgressFromServer(
           mem.set(MISTAKE_PREFIX + m.id, JSON.stringify(m))
         }
       }
+      // Reconcile durable pending KV writes (e.g. rapid reload right after filter Apply)
+      // so stale server reads never overwrite newer local changes awaiting confirmation.
+      if (activeUserId) {
+        const durable = await loadDurableKvForUser(activeUserId)
+        for (const entry of durable) {
+          if (entry.deleted) {
+            mem.delete(entry.key)
+            delete pending.setKv[entry.key]
+            pending.deleteKv.add(entry.key)
+            pendingKvTimestamps.set(entry.key, entry.updatedAt)
+          } else if (typeof entry.value === 'string') {
+            mem.set(entry.key, entry.value)
+            pending.setKv[entry.key] = entry.value
+            pending.deleteKv.delete(entry.key)
+            pendingKvTimestamps.set(entry.key, entry.updatedAt)
+          }
+        }
+      }
     } finally {
       hydrating = false
     }
@@ -378,7 +531,11 @@ export async function hydrateProgressFromServer(
     }
     lastSyncedAt = payload.syncedAt ?? new Date().toISOString()
     lastSyncError = null
-    setSyncState('synced')
+    if (hasPendingChanges(pending)) {
+      void flushPendingProgress({ keepalive: true })
+    } else {
+      setSyncState('synced')
+    }
     return { ok: true, personalCount }
   } catch (err) {
     lastSyncError = err instanceof Error ? err.message : 'Progress load failed'

@@ -208,6 +208,7 @@ export function Training({
   const finalizedRef = useRef<boolean>(false)
   const autoNextTimerRef = useRef<number | null>(null)
   const userInteractedRef = useRef(false)
+  const prefsMountedRef = useRef(false)
   const activeChallengeMode: RushMode = mode === 'rush' ? rushDuration : mode === 'streak' ? 'streak' : 'survival'
 
   const themeLabel = useCallback((theme: string): string => translateThemeLabel(theme, lang), [lang])
@@ -232,16 +233,21 @@ export function Training({
 
   useEffect(() => {
     if (initialTheme) {
-      setFilters((prev) => ({ ...prev, themeIds: [initialTheme] }))
+      setFilters((prev) => {
+        const next = { ...prev, themeIds: [initialTheme] }
+        saveTrainingFilters(next)
+        void flushPendingProgress({ keepalive: true })
+        return next
+      })
       onClearInitialTheme?.()
     }
   }, [initialTheme, onClearInitialTheme])
 
   useEffect(() => {
-    saveTrainingFilters(filters)
-  }, [filters])
-
-  useEffect(() => {
+    if (!prefsMountedRef.current) {
+      prefsMountedRef.current = true
+      return
+    }
     saveTrainingPreferences(prefs)
   }, [prefs])
 

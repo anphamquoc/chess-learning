@@ -5,7 +5,7 @@ import { Board } from './Board'
 import type { BoardArrow, SquareBadge } from './Board'
 import { botProfiles, getBotById, handicapPresets, loadAdaptiveElo } from './bots'
 import { PieceSvg } from './ChessPieces'
-import { exportGamePgn, getMaterialState } from './chess'
+import { buildMoveTableRows, exportGamePgn, getGameStartMeta, getMaterialState } from './chess'
 import type { Color, GameOutcome, GameRecord, MoveInput, PlayVariant, Square } from './chess'
 import { formatClock, timeLeft } from './clock'
 import { localizeEngineError } from './engine'
@@ -853,12 +853,12 @@ export function PlayView({
             ) : (
               <table className="moves-table" aria-label={t(lang, 'movesHeading')}>
                 <tbody>
-                  {Array.from({ length: Math.ceil(notation.length / 2) }, (_, row) => (
-                    <tr key={row}>
-                      <th scope="row">{row + 1}.</th>
-                      {[row * 2, row * 2 + 1].map((index) => (
-                        <td key={index}>
-                          {notation[index] && (
+                  {buildMoveTableRows(notation.length, getGameStartMeta(game)).map((row) => (
+                    <tr key={row.moveNumber}>
+                      <th scope="row">{row.moveNumber}.</th>
+                      {[row.whitePly, row.blackPly].map((index, col) => (
+                        <td key={col}>
+                          {index !== null && notation[index] && (
                             <button
                               type="button"
                               className="move-btn"

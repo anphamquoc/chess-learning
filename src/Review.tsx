@@ -4,7 +4,7 @@ import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import type { BoardArrow, SquareBadge } from './Board'
 import { Coach } from './Coach'
-import { buildPosition, fromUci, toUci } from './chess'
+import { buildMoveTableRows, buildPosition, fromUci, getGameStartMeta, getMoveAttribution, toUci } from './chess'
 import type { Color, GameRecord, MoveInput, Square } from './chess'
 import { createEngine, localizeEngineError } from './engine'
 import type { EngineLine, EngineResult } from './engine'
@@ -106,7 +106,9 @@ export function Review({
   const threatGeneration = useRef(0)
 
   const livePosition = useMemo(() => buildPosition(game), [game])
+  const startMeta = useMemo(() => getGameStartMeta(game), [game])
   const notation = useMemo(() => livePosition.history(), [livePosition])
+  const moveRows = useMemo(() => buildMoveTableRows(notation.length, startMeta), [notation.length, startMeta])
   const reviewOpening = useMemo(() => detectOpening(notation), [notation])
   const position = useMemo(() => buildPosition(game, ply), [game, ply])
   const played = game.moves[ply]
@@ -191,7 +193,7 @@ export function Review({
       if (cls === 'inaccuracy' || cls === 'mistake' || cls === 'blunder') {
         keyMoments.push({ ply: i, san: notation[i] ?? toUci(game.moves[i]), cls })
       }
-      if (i % 2 === 0) {
+      if (getMoveAttribution(startMeta, i).color === 'w') {
         wLoss += l
         wCount += 1
         if (!ev.isBookEffective && !isForced) {
@@ -224,18 +226,18 @@ export function Review({
       counts,
       total: wCount + bCount,
     }
-  }, [allRecords, game, notation, reviewOpening])
+  }, [allRecords, game, notation, reviewOpening, startMeta])
 
   const graphPoints = useMemo(() => {
     const pts: Array<{ ply: number; cp: number }> = []
     for (let i = 0; i < game.moves.length; i += 1) {
       const rec = allRecords[i]
       if (!rec) continue
-      const cp = whiteCpFromScore(rec.before.score, i % 2 === 0 ? 'w' : 'b')
+      const cp = whiteCpFromScore(rec.before.score, getMoveAttribution(startMeta, i).color)
       if (cp !== null) pts.push({ ply: i, cp })
     }
     return pts
-  }, [allRecords, game.moves.length])
+  }, [allRecords, game.moves.length, startMeta])
 
   useEffect(
     () => () => {
@@ -308,7 +310,7 @@ export function Review({
           after,
           isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
         })
-        const moveColor: Color = ply % 2 === 0 ? 'w' : 'b'
+        const moveColor: Color = getMoveAttribution(startMeta, ply).color
         const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
         if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
@@ -383,7 +385,7 @@ export function Review({
           after,
           isBook: Boolean(reviewOpening && i < reviewOpening.moves.length),
         })
-        const moveColor: Color = i % 2 === 0 ? 'w' : 'b'
+        const moveColor: Color = getMoveAttribution(startMeta, i).color
         const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
         if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
@@ -1089,16 +1091,19 @@ export function Review({
                   <div className="field">
                     <span>{t(lang, 'keyMoments')}</span>
                     <div className="chip-row">
-                      {summary.keyMoments.slice(0, 8).map((km) => (
-                        <button
-                          key={km.ply}
-                          type="button"
-                          className="chip mono"
-                          onClick={() => navigate(km.ply)}
-                        >
-                          {Math.floor(km.ply / 2) + 1}.{km.ply % 2 === 1 ? '..' : ''}{km.san} {moveClassMeta[km.cls].symbol}
-                        </button>
-                      ))}
+                      {summary.keyMoments.slice(0, 8).map((km) => {
+                        const attr = getMoveAttribution(startMeta, km.ply)
+                        return (
+                          <button
+                            key={km.ply}
+                            type="button"
+                            className="chip mono"
+                            onClick={() => navigate(km.ply)}
+                          >
+                            {attr.moveNumber}.{attr.color === 'b' ? '..' : ''}{km.san} {moveClassMeta[km.cls].symbol}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 )}
@@ -1154,7 +1159,10 @@ export function Review({
                           const pid = `pers-${game.id}-${ply}`
                           void pinPersonalPuzzle({
                             id: pid,
-                            title: lang === 'vi' ? `Sai lầm ván đấu #${Math.floor(ply / 2) + 1}` : `Game mistake #${Math.floor(ply / 2) + 1}`,
+                            title:
+                              lang === 'vi'
+                                ? `Sai lầm ván đấu #${getMoveAttribution(startMeta, ply).moveNumber}`
+                                : `Game mistake #${getMoveAttribution(startMeta, ply).moveNumber}`,
                             theme: 'Personal mistake',
                             themes: ['Personal mistake'],
                             source: 'personal',
@@ -1230,23 +1238,21 @@ export function Review({
             <div className="move-scroll" style={{ borderTop: '1px solid var(--border)', maxHeight: '200px' }}>
               <table className="moves-table" aria-label={t(lang, 'movesHeading')}>
                 <tbody>
-                  {Array.from({ length: Math.ceil(notation.length / 2) }, (_, row) => {
-                    const p1 = row * 2
-                    const p2 = row * 2 + 1
+                  {moveRows.map((row) => {
                     if (
                       phaseFilter &&
-                      !summary.phasePlies[phaseFilter].includes(p1) &&
-                      !summary.phasePlies[phaseFilter].includes(p2)
+                      (row.whitePly === null || !summary.phasePlies[phaseFilter].includes(row.whitePly)) &&
+                      (row.blackPly === null || !summary.phasePlies[phaseFilter].includes(row.blackPly))
                     ) {
                       return null
                     }
                     return (
-                    <tr key={row}>
-                      <th scope="row">{row + 1}.</th>
-                      {[p1, p2].map((idx) => {
-                        const rec = allRecords[idx]
+                    <tr key={row.moveNumber}>
+                      <th scope="row">{row.moveNumber}.</th>
+                      {[row.whitePly, row.blackPly].map((idx, col) => {
+                        const rec = idx !== null ? allRecords[idx] : undefined
                         const cls =
-                          rec && game.moves[idx]
+                          idx !== null && rec && game.moves[idx]
                             ? evaluateReviewedMove({
                                 fenBefore: buildPosition(game, idx).fen(),
                                 playedUci: toUci(game.moves[idx]),
@@ -1256,8 +1262,8 @@ export function Review({
                               }).cls
                             : null
                         return (
-                          <td key={idx}>
-                            {notation[idx] && (
+                          <td key={col}>
+                            {idx !== null && notation[idx] && (
                               <button
                                 type="button"
                                 className="move-btn"

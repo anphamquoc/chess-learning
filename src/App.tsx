@@ -139,7 +139,7 @@ export function App() {
     void fetchCurrentUser()
       .then(async ({ user }) => {
         if (user) {
-          setProgressSyncEnabled(true)
+          setProgressSyncEnabled(true, user.id)
           await hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
           setSettings(loadSettings())
           setSidebarCollapsed(appStorage.getItem('gambit-sidebar-collapsed:v1') === 'true')
@@ -931,7 +931,7 @@ export function App() {
         onAuthenticated={(user) => {
           setAuthHydrating(true)
           setAuthUser(user)
-          setProgressSyncEnabled(true)
+          setProgressSyncEnabled(true, user.id)
           void hydrateProgressFromServer((p) => pinPersonalPuzzle(p as unknown as PackPuzzle, { skipRemoteSync: true }))
             .then(() => {
               setSettings(loadSettings())

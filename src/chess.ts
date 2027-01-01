@@ -69,6 +69,71 @@ export function createGame(): GameRecord {
   return { id, createdAt: now, updatedAt: now, moves: [] }
 }
 
+export interface GameStartMeta {
+  turn: Color
+  fullmove: number
+}
+
+export interface MoveTableRow {
+  moveNumber: number
+  whitePly: number | null
+  blackPly: number | null
+}
+
+/**
+ * Extracts starting active side and fullmove number from a game's starting FEN
+ * (defaults to White to move, move 1 for standard games).
+ */
+export function getGameStartMeta(record: Pick<GameRecord, 'startingFen'>): GameStartMeta {
+  if (!record.startingFen) return { turn: 'w', fullmove: 1 }
+  const parts = sanitizeFenCastling(record.startingFen).trim().split(/\s+/)
+  const turn: Color = parts[1] === 'b' ? 'b' : 'w'
+  const parsedFull = Number(parts[5])
+  const fullmove = Number.isInteger(parsedFull) && parsedFull >= 1 ? parsedFull : 1
+  return { turn, fullmove }
+}
+
+/**
+ * Derives the true mover color and displayed move number for a 0-based ply index,
+ * honoring custom starting FENs (e.g. Black to move on fullmove 2).
+ */
+export function getMoveAttribution(
+  start: GameStartMeta,
+  ply: number,
+): { color: Color; moveNumber: number } {
+  const color: Color =
+    start.turn === 'w'
+      ? ply % 2 === 0 ? 'w' : 'b'
+      : ply % 2 === 0 ? 'b' : 'w'
+  const offset = start.turn === 'w' ? 0 : 1
+  const moveNumber = start.fullmove + Math.floor((ply + offset) / 2)
+  return { color, moveNumber }
+}
+
+/**
+ * Groups plies into standard chess move-table rows, leaving White's cell empty on the
+ * opening row when a game starts from a Black-to-move FEN.
+ */
+export function buildMoveTableRows(totalPlies: number, start: GameStartMeta): MoveTableRow[] {
+  if (totalPlies <= 0) return []
+  const rows: MoveTableRow[] = []
+  let ply = 0
+  let moveNumber = start.fullmove
+  if (start.turn === 'b') {
+    rows.push({ moveNumber, whitePly: null, blackPly: 0 })
+    ply = 1
+    moveNumber += 1
+  }
+  while (ply < totalPlies) {
+    const whitePly = ply
+    const blackPly = ply + 1 < totalPlies ? ply + 1 : null
+    rows.push({ moveNumber, whitePly, blackPly })
+    ply += 2
+    moveNumber += 1
+  }
+  return rows
+}
+
 export function buildPosition(record: GameRecord, ply = record.moves.length): Chess {
   const position = record.startingFen ? new Chess(sanitizeFenCastling(record.startingFen)) : new Chess()
 
