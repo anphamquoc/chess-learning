@@ -23,6 +23,7 @@ test('GJ14-01: Fool’s Mate full-game review classifies Qh4# as best (not blund
   await expect(page.getByText(/Đã phân tích 4\/4 nước đi/)).toBeVisible({ timeout: 30_000 })
 
   // Move g4 (ply 2) must be blunder, while Qh4# (ply 3) must NOT be blunder/book
+  await page.getByRole('tab', { name: 'Tất cả' }).click()
   await page.getByRole('button', { name: /^g4/ }).first().click()
   await expect(page.locator('.coach-card')).toContainText(/Lỗi nặng/)
 

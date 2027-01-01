@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js'
-import { buildPosition, fromUci, gameOutcome } from './chess'
-import type { GameRecord } from './chess'
+import { buildPosition, fromUci, gameOutcome, getGameStartMeta, getMoveAttribution, toUci } from './chess'
+import type { Color, GameRecord } from './chess'
 import type { EngineResult, EngineScore } from './engine'
 import type { Language } from './settings'
 
@@ -451,5 +451,259 @@ export function explainReviewedMove(params: {
     return lang === 'vi'
       ? `Ước lượng mất ${lossCp ?? 0} centipawn.`
       : `Estimated loss of ${lossCp ?? 0} centipawns.`
+  }
+}
+
+export type CriticalMomentKind =
+  | 'mate_missed'
+  | 'allowed_mate'
+  | 'missed_win'
+  | 'blunder'
+  | 'mistake'
+  | 'inaccuracy'
+
+export type CriticalSideFilter = 'user' | 'both' | 'w' | 'b'
+
+export interface CriticalMoment {
+  ply: number
+  moveNumber: number
+  color: Color
+  san: string
+  playedUci: string
+  bestUci: string | null
+  fenBefore: string
+  evalBeforeLabel: string
+  evalAfterLabel: string
+  lossCp: number
+  cls: MoveClass
+  kind: CriticalMomentKind
+  phase: GamePhase
+  engineVersion: string
+  engineDepth: number | null
+  analyzedAt: number | null
+  pvSan: string
+  suggestedGoal: 'win' | 'draw' | 'best'
+  reasonVi: string
+  reasonEn: string
+}
+
+const CRITICAL_PRIORITY: Record<CriticalMomentKind, number> = {
+  mate_missed: 6,
+  allowed_mate: 5,
+  missed_win: 4,
+  blunder: 3,
+  mistake: 2,
+  inaccuracy: 1,
+}
+
+/**
+ * Extracts evidence-backed critical moments from already-analyzed moves.
+ * Never fabricates a tactical motif unless confirmed by mate/capture evidence;
+ * otherwise labels clearly as unclassified with the engine line.
+ */
+export function extractCriticalMoments(params: {
+  game: GameRecord
+  notation: readonly string[]
+  records: Record<number, { before: EngineResult; after: EngineResult | null }>
+  openingLength?: number
+  userColor: Color | null
+  sideFilter: CriticalSideFilter
+  limit?: number
+}): CriticalMoment[] {
+  const { game, notation, records, openingLength = 0, userColor, sideFilter, limit } = params
+  const startMeta = getGameStartMeta(game)
+  const effectiveFilter: CriticalSideFilter =
+    sideFilter === 'user' && !userColor ? 'both' : sideFilter
+  const moments: CriticalMoment[] = []
+
+  for (let i = 0; i < game.moves.length; i += 1) {
+    const rec = records[i]
+    const mv = game.moves[i]
+    if (!rec || !mv) continue
+    const attr = getMoveAttribution(startMeta, i)
+    if (effectiveFilter === 'user' && userColor && attr.color !== userColor) continue
+    if ((effectiveFilter === 'w' || effectiveFilter === 'b') && attr.color !== effectiveFilter) continue
+
+    const posBefore = buildPosition(game, i)
+    const fenBefore = posBefore.fen()
+    const playedUci = toUci(mv)
+    const ev = evaluateReviewedMove({
+      fenBefore,
+      playedUci,
+      before: rec.before,
+      after: rec.after,
+      isBook: i < openingLength,
+    })
+    if (
+      ev.lossCp === null ||
+      !ev.cls ||
+      (ev.cls !== 'inaccuracy' && ev.cls !== 'mistake' && ev.cls !== 'blunder')
+    ) {
+      continue
+    }
+
+    const beforeScore = rec.before.score
+    const afterScore = rec.after?.score
+    const afterTurn: Color = attr.color === 'w' ? 'b' : 'w'
+    const beforeCp = scoreToCpEquivalent(beforeScore)
+    const afterCpForMover = afterScore ? -1 * (scoreToCpEquivalent(afterScore) ?? 0) : null
+
+    let kind: CriticalMomentKind = ev.cls
+    if (beforeScore?.kind === 'mate' && beforeScore.value > 0 && !ev.isCheckmate) {
+      kind = 'mate_missed'
+    } else if (
+      afterScore?.kind === 'mate' &&
+      afterScore.value > 0 &&
+      !(beforeScore?.kind === 'mate' && beforeScore.value < 0)
+    ) {
+      kind = 'allowed_mate'
+    } else if (beforeCp !== null && beforeCp >= 250 && afterCpForMover !== null && afterCpForMover <= 100) {
+      kind = 'missed_win'
+    }
+
+    let bestSan = rec.before.bestMove ?? ''
+    let bestCaptures = false
+    if (rec.before.bestMove) {
+      try {
+        const b = new Chess(fenBefore)
+        const parsed = fromUci(rec.before.bestMove)
+        const bm = parsed ? b.move(parsed) : null
+        if (bm) {
+          bestSan = bm.san
+          bestCaptures = Boolean(bm.captured)
+        }
+      } catch {
+        // Keep UCI fallback.
+      }
+    }
+
+    const pvSan = formatUciPvToSan(fenBefore, rec.before.pv ?? (rec.before.bestMove ? [rec.before.bestMove] : []), 5)
+    const reasonVi =
+      kind === 'mate_missed'
+        ? `Bỏ lỡ chiếu hết bắt buộc (${bestSan || 'xem PV'}).`
+        : kind === 'allowed_mate'
+          ? `Để đối thủ có chiếu hết bắt buộc — tốt hơn: ${bestSan || 'xem PV'}.`
+          : kind === 'missed_win'
+            ? `Đánh rơi ưu thế thắng (~${ev.lossCp} cp)${bestSan ? `, nên đi ${bestSan}` : ''}.`
+            : bestCaptures && bestSan
+              ? `Bỏ lỡ nước ăn quân ${bestSan} (~${ev.lossCp} cp).`
+              : `Chưa phân loại chiến thuật — mất ~${ev.lossCp} cp, xem dòng engine${bestSan ? ` (${bestSan})` : ''}.`
+
+    const reasonEn =
+      kind === 'mate_missed'
+        ? `Missed forced checkmate (${bestSan || 'see PV'}).`
+        : kind === 'allowed_mate'
+          ? `Allowed forced checkmate — stronger: ${bestSan || 'see PV'}.`
+          : kind === 'missed_win'
+            ? `Lost a winning advantage (~${ev.lossCp} cp)${bestSan ? `, best was ${bestSan}` : ''}.`
+            : bestCaptures && bestSan
+              ? `Missed capture ${bestSan} (~${ev.lossCp} cp).`
+              : `Unclassified tactic — lost ~${ev.lossCp} cp, check engine line${bestSan ? ` (${bestSan})` : ''}.`
+
+    const suggestedGoal: 'win' | 'draw' | 'best' =
+      beforeScore?.kind === 'mate' && beforeScore.value > 0
+        ? 'win'
+        : beforeCp !== null && beforeCp >= 180
+          ? 'win'
+          : beforeCp !== null && beforeCp <= -150
+            ? 'draw'
+            : 'best'
+
+    moments.push({
+      ply: i,
+      moveNumber: attr.moveNumber,
+      color: attr.color,
+      san: notation[i] ?? playedUci,
+      playedUci,
+      bestUci: rec.before.bestMove,
+      fenBefore,
+      evalBeforeLabel: formatEngineScore(beforeScore, attr.color),
+      evalAfterLabel: formatEngineScore(afterScore, afterTurn),
+      lossCp: ev.lossCp,
+      cls: ev.cls,
+      kind,
+      phase: classifyGamePhase(i, fenBefore),
+      engineVersion: rec.before.engine,
+      engineDepth: rec.before.depth ?? null,
+      analyzedAt: rec.before.analyzedAt ?? null,
+      pvSan,
+      suggestedGoal,
+      reasonVi,
+      reasonEn,
+    })
+  }
+
+  moments.sort(
+    (a, b) =>
+      CRITICAL_PRIORITY[b.kind] - CRITICAL_PRIORITY[a.kind] ||
+      b.lossCp - a.lossCp ||
+      a.ply - b.ply,
+  )
+  return limit ? moments.slice(0, limit) : moments
+}
+
+/**
+ * Generates progressive, evidence-based retry hints without exposing the answer early.
+ */
+export function buildGuidedRetryHint(params: {
+  fenBefore: string
+  bestUci: string
+  pv?: readonly string[]
+  beforeScore?: EngineScore
+  level: 1 | 2 | 3
+  lang: Language
+}): { text: string; highlightFrom?: string; showArrow: boolean } {
+  const { fenBefore, bestUci, pv, beforeScore, level, lang } = params
+  const parsed = fromUci(bestUci)
+  if (!parsed) {
+    return { text: lang === 'vi' ? 'Tìm nước đi mạnh nhất theo thế cờ.' : 'Find the strongest move.', showArrow: false }
+  }
+  if (level === 1) {
+    const isMate = beforeScore?.kind === 'mate' && beforeScore.value > 0
+    let isCapture = false
+    try {
+      const c = new Chess(fenBefore)
+      isCapture = Boolean(c.move(parsed)?.captured)
+    } catch {
+      // Ignore.
+    }
+    if (isMate) {
+      return {
+        text: lang === 'vi' ? 'Gợi ý 1/3 · Mục tiêu: tìm nước chiếu hết bắt buộc.' : 'Hint 1/3 · Goal: find the forced checkmate.',
+        showArrow: false,
+      }
+    }
+    if (isCapture) {
+      return {
+        text: lang === 'vi' ? 'Gợi ý 1/3 · Mục tiêu: chú ý đòn ăn quân / thắng lực lượng.' : 'Hint 1/3 · Goal: look for a winning capture.',
+        showArrow: false,
+      }
+    }
+    return {
+      text:
+        lang === 'vi'
+          ? 'Gợi ý 1/3 · Mục tiêu: tìm nước cải thiện thế cờ hoặc hóa giải mối đe dọa.'
+          : 'Hint 1/3 · Goal: find the move that improves your position or stops a threat.',
+      showArrow: false,
+    }
+  }
+  if (level === 2) {
+    return {
+      text:
+        lang === 'vi'
+          ? `Gợi ý 2/3 · Chú ý quân cờ ở ô ${parsed.from}.`
+          : `Hint 2/3 · Focus on the piece on ${parsed.from}.`,
+      highlightFrom: parsed.from,
+      showArrow: false,
+    }
+  }
+  const pvSan = formatUciPvToSan(fenBefore, pv?.length ? pv : [bestUci], 4)
+  return {
+    text:
+      lang === 'vi'
+        ? `Gợi ý 3/3 · Đường chính: ${pvSan || bestUci}`
+        : `Hint 3/3 · Main line: ${pvSan || bestUci}`,
+    highlightFrom: parsed.from,
+    showArrow: true,
   }
 }

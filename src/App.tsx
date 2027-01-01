@@ -55,6 +55,7 @@ import type { AppSettings } from './settings'
 import { playChessSound } from './sound'
 import { StatsView } from './StatsView'
 import { deleteGame, loadGames, saveGame } from './storage'
+import { deleteMistakesForGame, detachMistakesForGame } from './mistakes'
 import { StudyHub } from './StudyHub'
 import { Training } from './Training'
 import { useGameRuntime } from './useGameRuntime'
@@ -396,8 +397,39 @@ export function App() {
     setMenuOpen(false)
   }
 
-  function handlePlayFromFen(fen: string) {
-    createConfiguredGame({ mode: 'bot', startingFen: fen, botElo: 1400, depth: settings.defaultEngineDepth })
+  function handlePlayFromFen(
+    fen: string,
+    options?: {
+      isPractice?: boolean
+      practiceGoal?: 'win' | 'draw' | 'best'
+      sourceGameId?: string
+      sourcePly?: number
+      orientation?: Color
+    },
+  ) {
+    const turnPart = fen.trim().split(/\s+/)[1]
+    const inferredColor: Color = turnPart === 'b' ? 'b' : 'w'
+    const base = createGame()
+    const entry: GameRecord = {
+      ...base,
+      mode: 'bot',
+      startingFen: fen,
+      playerColor: options?.orientation ?? inferredColor,
+      botElo: 1400,
+      engineDepth: settings.defaultEngineDepth,
+      ...(options?.isPractice ? { isPractice: true } : {}),
+      ...(options?.practiceGoal ? { practiceGoal: options.practiceGoal } : {}),
+      ...(options?.sourceGameId ? { sourceGameId: options.sourceGameId } : {}),
+      ...(options?.sourcePly !== undefined ? { sourcePly: options.sourcePly } : {}),
+    }
+    persist(entry)
+    activeGame.current = entry
+    setGame(entry)
+    setReplayPly(null)
+    setSetupOpen(false)
+    setScreen('play')
+    setScreenHash('play')
+    setMenuOpen(false)
   }
 
   function handleAnalyzeFen(fen: string) {
@@ -422,7 +454,9 @@ export function App() {
     })
   }
 
-  function handleDeleteGame(id: string) {
+  function handleDeleteGame(id: string, removeLinkedSrs = false) {
+    if (removeLinkedSrs) deleteMistakesForGame(id)
+    else detachMistakesForGame(id)
     setGames((prev) => prev.filter((g) => g.id !== id))
     void deleteGame(id).catch(() => {})
     if (game.id === id) {
@@ -819,6 +853,7 @@ export function App() {
             onResign={() => updateGame(resign(game), true)}
             onAgreeDraw={() => updateGame(agreeDraw(game), true)}
             onUndo={handleUndo}
+            onResetPractice={() => updateGame(undoMoves(game, game.moves.length))}
             onRematch={handleRematch}
             onRetryBot={runtime.retryBot}
             onRetrySave={() => persist(game)}

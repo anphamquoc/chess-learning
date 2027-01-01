@@ -4,7 +4,7 @@ import type { AuthUser } from './authClient'
 import { Board } from './Board'
 import type { BoardArrow, SquareBadge } from './Board'
 import { Coach } from './Coach'
-import { buildMoveTableRows, buildPosition, fromUci, getGameStartMeta, getMoveAttribution, toUci } from './chess'
+import { buildMoveTableRows, buildPosition, fromUci, getGameStartMeta, getMoveAttribution, getPersonalPlayerColor, toUci } from './chess'
 import type { Color, GameRecord, MoveInput, Square } from './chess'
 import { createEngine, localizeEngineError } from './engine'
 import type { EngineLine, EngineResult } from './engine'
@@ -22,24 +22,27 @@ import {
   IconUndo,
   IconX,
 } from './Icons'
-import { upsertMistake } from './mistakes'
+import { loadMistakes, upsertMistake } from './mistakes'
 import { pinPersonalPuzzle } from './puzzleStore'
 import { detectOpening } from './openings'
 import {
   MIN_PERFORMANCE_SAMPLE,
   REVIEW_METHOD_VERSION,
+  buildGuidedRetryHint,
   classifyGamePhase,
+  computeMoveLossCp,
   computePhaseAccuracy,
   estimatePerformanceRating,
   evaluateReviewedMove,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
+  extractCriticalMoments,
   formatEngineScore,
   formatUciPvToSan,
   moveClassMeta,
   whiteCpFromScore,
 } from './reviewInsights'
-import type { GamePhase, MoveClass } from './reviewInsights'
+import type { CriticalSideFilter, GamePhase, MoveClass } from './reviewInsights'
 import { loadReview, rememberReview, rememberReviewRetry } from './reviewStats'
 import type { SavedReview } from './reviewStats'
 import type { AppSettings } from './settings'
@@ -68,13 +71,30 @@ export function Review({
   user?: AuthUser | null
   onOpenAuth?: () => void
   initialFen?: string
-  onPlayFromFen: (fen: string) => void
+  onPlayFromFen: (
+    fen: string,
+    options?: {
+      isPractice?: boolean
+      practiceGoal?: 'win' | 'draw' | 'best'
+      sourceGameId?: string
+      sourcePly?: number
+      orientation?: Color
+    },
+  ) => void
   onBack: () => void
 }) {
   const lang = settings.language
+  const userColor = getPersonalPlayerColor(game)
+  const gameDisplayLabel = useMemo(() => {
+    if (game.pgnHeaders?.White && game.pgnHeaders?.Black && game.pgnHeaders.White !== '?' && game.pgnHeaders.Black !== '?') {
+      return `${game.pgnHeaders.White} vs ${game.pgnHeaders.Black}`
+    }
+    if (game.mode === 'bot') return `Bot ~${game.botElo ?? 1400}`
+    return lang === 'vi' ? 'Ván local' : 'Local game'
+  }, [game.botElo, game.mode, game.pgnHeaders?.Black, game.pgnHeaders?.White, lang])
   const [mode, setMode] = useState<'review' | 'sandbox'>(initialFen ? 'sandbox' : 'review')
   const [ply, setPly] = useState(0)
-  const [orientation, setOrientation] = useState<Color>(game.playerColor ?? 'w')
+  const [orientation, setOrientation] = useState<Color>(userColor ?? 'w')
   const [depth, setDepth] = useState(Math.min(14, Math.max(8, settings.defaultEngineDepth)))
   const [multiPv, setMultiPv] = useState(3)
   const [results, setResults] = useState<Record<number, SavedReview>>({})
@@ -82,9 +102,15 @@ export function Review({
   const [fullProgress, setFullProgress] = useState<{ current: number; total: number } | null>(null)
   const [error, setError] = useState('')
   const [retryMessage, setRetryMessage] = useState('')
+  const [retryTone, setRetryTone] = useState<'ok' | 'alert' | 'neutral'>('neutral')
   const [retrying, setRetrying] = useState(false)
+  const [retryHintLevel, setRetryHintLevel] = useState<0 | 1 | 2 | 3>(0)
+  const [retryBusy, setRetryBusy] = useState(false)
   const [showLine, setShowLine] = useState(true)
   const [phaseFilter, setPhaseFilter] = useState<GamePhase | null>(null)
+  const [momentTab, setMomentTab] = useState<'highlights' | 'key' | 'all'>('highlights')
+  const [sideFilter, setSideFilter] = useState<CriticalSideFilter>(userColor ? 'user' : 'both')
+  const [srsVersion, setSrsVersion] = useState(0)
 
   // Free analysis sandbox state
   const startSandboxFen = sanitizeFenCastling(initialFen ?? buildPosition(game, game.moves.length).fen())
@@ -280,13 +306,40 @@ export function Review({
     setFullProgress(null)
   }
 
+  const srsAddedKeys = useMemo(() => {
+    void srsVersion
+    const set = new Set<string>()
+    for (const m of loadMistakes()) {
+      set.add(`${m.fen}|${m.bestMove}`)
+    }
+    return set
+  }, [srsVersion])
+
+  const criticalMomentsAll = useMemo(
+    () =>
+      extractCriticalMoments({
+        game,
+        notation,
+        records: allRecords,
+        openingLength: reviewOpening?.moves.length ?? 0,
+        userColor,
+        sideFilter,
+      }),
+    [allRecords, game, notation, reviewOpening?.moves.length, sideFilter, userColor],
+  )
+  const criticalHighlights = useMemo(() => criticalMomentsAll.slice(0, 5), [criticalMomentsAll])
+
   function navigate(target: number) {
     const next = Math.max(0, Math.min(target, game.moves.length))
     if (fullProgress === null) cancelWork()
     setError('')
     setRetrying(false)
+    setRetryHintLevel(0)
+    setRetryBusy(false)
     setRetryMessage('')
+    setRetryTone('neutral')
     setThreatArrow(null)
+    setShowLine(true)
     setPly(next)
   }
 
@@ -311,8 +364,8 @@ export function Review({
           isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
         })
         const moveColor: Color = getMoveAttribution(startMeta, ply).color
-        const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
-        if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
+        const autoAddAllowed = game.imported ? (userColor !== null && moveColor === userColor) : (game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w'))
+        if (autoAddAllowed && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
             fen: position.fen(),
             bestMove: before.bestMove,
@@ -320,9 +373,11 @@ export function Review({
             lossCp: ev.lossCp,
             source: 'review',
             sourceGameId: game.id,
+            sourceGameLabel: gameDisplayLabel,
             sourcePly: ply,
             label: `${notation[ply] ?? ''} (${ev.cls})`,
           })
+          setSrsVersion((v) => v + 1)
         }
         setResults((previous) => ({ ...previous, [ply]: { before, after } }))
       }
@@ -386,8 +441,8 @@ export function Review({
           isBook: Boolean(reviewOpening && i < reviewOpening.moves.length),
         })
         const moveColor: Color = getMoveAttribution(startMeta, i).color
-        const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
-        if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
+        const autoAddAllowed = game.imported ? (userColor !== null && moveColor === userColor) : (game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w'))
+        if (autoAddAllowed && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
             fen: pos.fen(),
             bestMove: before.bestMove,
@@ -395,13 +450,17 @@ export function Review({
             lossCp: ev.lossCp,
             source: 'review',
             sourceGameId: game.id,
+            sourceGameLabel: gameDisplayLabel,
             sourcePly: i,
             label: `${notation[i] ?? uciMoves[i]} (${ev.cls})`,
           })
         }
         batch[i] = { before, after }
       }
-      if (request === generation.current) setResults((prev) => ({ ...prev, ...batch }))
+      if (request === generation.current) {
+        setResults((prev) => ({ ...prev, ...batch }))
+        setSrsVersion((v) => v + 1)
+      }
     } catch (problem) {
       if (problem instanceof DOMException && problem.name === 'AbortError') return
       if (request === generation.current) setError(localizeEngineError(problem, lang))
@@ -410,15 +469,81 @@ export function Review({
     }
   }
 
-  function tryMove(move: MoveInput) {
-    const solved = toUci(move) === record?.before.bestMove
-    rememberReviewRetry(game.id, ply, solved)
-    if (solved) {
-      setRetryMessage(t(lang, 'retrySolved'))
+  async function tryMove(move: MoveInput) {
+    if (!record?.before.bestMove || retryBusy) return
+    const candidateUci = toUci(move)
+    const assisted = retryHintLevel > 0
+    if (candidateUci === record.before.bestMove) {
+      rememberReviewRetry(game.id, ply, true, assisted)
+      setRetryTone('ok')
+      setRetryMessage(
+        assisted
+          ? lang === 'vi'
+            ? 'Đúng (có gợi ý)!'
+            : 'Correct (with hint)!'
+          : t(lang, 'retrySolved'),
+      )
       setRetrying(false)
       setShowLine(true)
-    } else {
-      setRetryMessage(t(lang, 'retryWrong'))
+      return
+    }
+
+    // Evaluate alternate legal candidate with local Stockfish (accept near-best ≤ 35 cp or checkmate)
+    const request = ++generation.current
+    const fenBefore = position.fen()
+    setRetryBusy(true)
+    setRetryTone('neutral')
+    setRetryMessage(lang === 'vi' ? 'Đang kiểm tra nước đi thay thế…' : 'Checking candidate move…')
+    try {
+      const checkPos = new Chess(fenBefore)
+      const applied = checkPos.move(move)
+      if (!applied) return
+      if (checkPos.isCheckmate()) {
+        rememberReviewRetry(game.id, ply, true, assisted)
+        setRetryTone('ok')
+        setRetryMessage(lang === 'vi' ? 'Chiếu hết! Chấp nhận nước tương đương.' : 'Checkmate! Equivalent best accepted.')
+        setRetrying(false)
+        setShowLine(true)
+        return
+      }
+      const worker = (engine.current ??= createEngine())
+      const evalDepth = Math.min(10, Math.max(6, record.before.depth ?? depth))
+      const after = await worker.search({ fen: checkPos.fen(), depth: evalDepth })
+      if (request !== generation.current) return
+      const candLoss = computeMoveLossCp(record.before.score, after.score)
+      if (candLoss !== null && candLoss <= 35) {
+        rememberReviewRetry(game.id, ply, true, assisted)
+        setRetryTone('ok')
+        setRetryMessage(
+          lang === 'vi'
+            ? `Chấp nhận nước tương đương (−${candLoss} cp${assisted ? ', có gợi ý' : ''}).`
+            : `Near-best move accepted (−${candLoss} cp${assisted ? ', with hint' : ''}).`,
+        )
+        setRetrying(false)
+        setShowLine(true)
+      } else {
+        rememberReviewRetry(game.id, ply, false, assisted)
+        const replySan = after.bestMove ? formatUciPvToSan(checkPos.fen(), [after.bestMove], 1) : ''
+        setRetryTone('alert')
+        setRetryMessage(
+          lang === 'vi'
+            ? `Chưa tối ưu${candLoss !== null ? ` (~−${candLoss} cp)` : ''}${replySan ? ` — đối thủ có thể đi ${replySan}` : ''}. Hãy thử lại hoặc bấm Gợi ý.`
+            : `Not best${candLoss !== null ? ` (~−${candLoss} cp)` : ''}${replySan ? ` — opponent can reply ${replySan}` : ''}. Try again or use Hint.`,
+        )
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      if (request === generation.current) {
+        // Never mark a move wrong when engine fails or times out
+        setRetryTone('neutral')
+        setRetryMessage(
+          lang === 'vi'
+            ? 'Chưa đánh giá được nước đi do engine lỗi hoặc quá giờ — không chấm sai.'
+            : 'Could not evaluate move (engine error/timeout) — not marked wrong.',
+        )
+      }
+    } finally {
+      if (request === generation.current) setRetryBusy(false)
     }
   }
 
@@ -472,13 +597,27 @@ export function Review({
     }
   }
 
+  const retryHintInfo = useMemo(() => {
+    if (!retrying || retryHintLevel === 0 || !record?.before.bestMove) return null
+    return buildGuidedRetryHint({
+      fenBefore: position.fen(),
+      bestUci: record.before.bestMove,
+      pv: record.before.pv,
+      beforeScore: record.before.score,
+      level: retryHintLevel,
+      lang,
+    })
+  }, [lang, position, record?.before.bestMove, record?.before.pv, record?.before.score, retryHintLevel, retrying])
+
   const bestMoveInput = activeResult?.bestMove ? fromUci(activeResult.bestMove) : null
   const arrows: BoardArrow[] = [
-    ...(bestMoveInput && (mode === 'sandbox' || (showLine && !retrying))
+    ...(bestMoveInput && (mode === 'sandbox' || (showLine && !retrying) || retryHintInfo?.showArrow)
       ? [{ from: bestMoveInput.from, to: bestMoveInput.to, color: '#3fb97c' }]
       : []),
     ...(threatArrow ? [threatArrow] : []),
   ]
+  const retryHighlightedSquares: Square[] =
+    retryHintInfo?.highlightFrom ? [retryHintInfo.highlightFrom as Square] : []
 
   const currentCls: MoveClass | null = mode === 'review' ? currentEval.cls : null
 
@@ -616,11 +755,12 @@ export function Review({
             position={mode === 'sandbox' ? sandboxPos : position}
             orientation={orientation}
             arrows={arrows}
+            highlightedSquares={retryHighlightedSquares}
             squareBadges={squareBadges}
             autoQueen={settings.autoQueen}
             showCoordinates={settings.showCoordinates}
             language={lang}
-            interactive={mode === 'sandbox' ? !sandboxPos.isGameOver() : retrying}
+            interactive={mode === 'sandbox' ? !sandboxPos.isGameOver() : retrying && !retryBusy}
             onMove={(move) => {
               if (mode === 'sandbox') {
                 threatGeneration.current += 1
@@ -1137,19 +1277,61 @@ export function Review({
                   )}
                 </dl>
                 {record.before.bestMove && (
-                  <div className="header-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setShowLine(false)
-                        setRetrying(true)
-                        setRetryMessage(t(lang, 'retryPrompt'))
-                      }}
-                    >
-                      {t(lang, 'tryPosition')}
-                    </button>
-                    {record.before.bestMove && loss !== null && loss >= 150 && (
+                  <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+                    {!retrying ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setShowLine(false)
+                          setRetrying(true)
+                          setRetryHintLevel(0)
+                          setRetryTone('neutral')
+                          setRetryMessage(t(lang, 'retryPrompt'))
+                        }}
+                      >
+                        {t(lang, 'tryPosition')}
+                      </button>
+                    ) : (
+                      <>
+                        {retryHintLevel < 3 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setRetryHintLevel((lvl) => Math.min(3, lvl + 1) as 1 | 2 | 3)}
+                          >
+                            {lang === 'vi' ? `Gợi ý (${retryHintLevel}/3)` : `Hint (${retryHintLevel}/3)`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            rememberReviewRetry(game.id, ply, false, true)
+                            setRetrying(false)
+                            setRetryHintLevel(0)
+                            setShowLine(true)
+                            setRetryMessage(lang === 'vi' ? 'Đã hiện đáp án (tính là có hỗ trợ).' : 'Answer revealed (marked assisted).')
+                            setRetryTone('neutral')
+                          }}
+                        >
+                          {t(lang, 'showEngineLine')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setRetrying(false)
+                            setRetryHintLevel(0)
+                            setShowLine(true)
+                            setRetryMessage('')
+                          }}
+                        >
+                          {lang === 'vi' ? 'Thoát thử lại' : 'Exit retry'}
+                        </button>
+                      </>
+                    )}
+                    {record.before.bestMove && loss !== null && loss >= 100 && !currentEval.isCheckmate && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -1180,33 +1362,34 @@ export function Review({
                               lossCp: loss,
                               source: 'review',
                               sourceGameId: game.id,
+                              sourceGameLabel: gameDisplayLabel,
                               sourcePly: ply,
                               puzzleId: pid,
+                              label: `${notation[ply] ?? ''} (${currentCls ?? 'mistake'})`,
                             })
-                            setSavedPersonalMsg(lang === 'vi' ? 'Đã lưu thành câu đố cá nhân & SRS.' : 'Saved as personal puzzle & SRS.')
+                            setSrsVersion((v) => v + 1)
+                            setSavedPersonalMsg(lang === 'vi' ? 'Đã lưu vào SRS (Ván của tôi).' : 'Saved to SRS (My Games).')
                           })
                         }}
                       >
-                        {lang === 'vi' ? 'Lưu làm câu đố cá nhân' : 'Save as personal puzzle'}
-                      </button>
-                    )}
-                    {!showLine && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => {
-                          setRetrying(false)
-                          setRetryMessage('')
-                          setShowLine(true)
-                        }}
-                      >
-                        {t(lang, 'showEngineLine')}
+                        {srsAddedKeys.has(`${position.fen()}|${record.before.bestMove}`)
+                          ? lang === 'vi' ? 'Đã có trong SRS' : 'In SRS'
+                          : lang === 'vi' ? 'Thêm vào SRS' : 'Add to SRS'}
                       </button>
                     )}
                   </div>
                 )}
+                {retryHintInfo && (
+                  <p className="subtle-text" role="status" style={{ fontSize: '0.78rem', margin: 0 }}>
+                    {retryHintInfo.text}
+                  </p>
+                )}
                 {savedPersonalMsg && <p className="status-ok" role="status">{savedPersonalMsg}</p>}
-                {retryMessage && <p className="status-ok" role="status">{retryMessage}</p>}
+                {retryMessage && (
+                  <p className={retryTone === 'alert' ? 'status-alert' : 'status-ok'} role="status">
+                    {retryMessage}
+                  </p>
+                )}
                 {record.before.bestMove && (
                   <Coach
                     key={ply}
@@ -1223,19 +1406,166 @@ export function Review({
               </>
             )}
 
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              style={{ alignSelf: 'start' }}
-              onClick={() => onPlayFromFen(mode === 'sandbox' ? sandboxPos.fen() : position.fen())}
-            >
-              <IconPlay size={14} />
-              {t(lang, 'playFromHere')}
-            </button>
+            <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  onPlayFromFen(mode === 'sandbox' ? sandboxPos.fen() : position.fen(), {
+                    isPractice: true,
+                    practiceGoal: 'best',
+                    sourceGameId: mode === 'review' ? game.id : undefined,
+                    sourcePly: mode === 'review' ? ply : undefined,
+                    orientation: mode === 'sandbox' ? sandboxPos.turn() : position.turn(),
+                  })
+                }
+              >
+                <IconPlay size={14} />
+                {lang === 'vi' ? 'Luyện từ thế này' : 'Practice from here'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onPlayFromFen(mode === 'sandbox' ? sandboxPos.fen() : position.fen())}
+              >
+                {t(lang, 'playFromHere')}
+              </button>
+            </div>
           </div>
 
           {mode === 'review' && game.moves.length > 0 && (
-            <div className="move-scroll" style={{ borderTop: '1px solid var(--border)', maxHeight: '200px' }}>
+            <div style={{ borderTop: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', padding: '0.5rem 0.75rem' }}>
+                <div className="tab-bar" role="tablist" aria-label={lang === 'vi' ? 'Chế độ xem nước đi' : 'Move review view'}>
+                  <button type="button" role="tab" className="tab-btn" aria-selected={momentTab === 'highlights'} onClick={() => setMomentTab('highlights')}>
+                    {lang === 'vi' ? `Điểm nhấn (${criticalHighlights.length})` : `Highlights (${criticalHighlights.length})`}
+                  </button>
+                  <button type="button" role="tab" className="tab-btn" aria-selected={momentTab === 'key'} onClick={() => setMomentTab('key')}>
+                    {lang === 'vi' ? `Quan trọng (${criticalMomentsAll.length})` : `Key (${criticalMomentsAll.length})`}
+                  </button>
+                  <button type="button" role="tab" className="tab-btn" aria-selected={momentTab === 'all'} onClick={() => setMomentTab('all')}>
+                    {lang === 'vi' ? 'Tất cả' : 'All'}
+                  </button>
+                </div>
+                {momentTab !== 'all' && (
+                  <div className="chip-row" role="group" aria-label={lang === 'vi' ? 'Lọc bên đi' : 'Side filter'}>
+                    {(userColor
+                      ? ([
+                          ['user', lang === 'vi' ? 'Bên tôi' : 'My side'],
+                          ['both', lang === 'vi' ? 'Cả hai' : 'Both'],
+                        ] as const)
+                      : ([
+                          ['both', lang === 'vi' ? 'Cả hai' : 'Both'],
+                          ['w', t(lang, 'white')],
+                          ['b', t(lang, 'black')],
+                        ] as const)
+                    ).map(([f, label]) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className="chip"
+                        aria-pressed={sideFilter === f}
+                        onClick={() => setSideFilter(f)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {momentTab !== 'all' ? (
+                <div className="move-scroll" style={{ maxHeight: '260px', padding: '0 0.75rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {(momentTab === 'highlights' ? criticalHighlights : criticalMomentsAll).length === 0 ? (
+                    <p className="muted-text" style={{ fontSize: '0.8rem', margin: '0.25rem 0' }}>
+                      {summary.total === 0
+                        ? lang === 'vi'
+                          ? 'Chưa phân tích nước đi. Hãy bấm "Phân tích cả ván" để tìm các bước ngoặt.'
+                          : 'No moves analyzed yet. Click "Analyze full game" to find critical moments.'
+                        : lang === 'vi'
+                          ? 'Không tìm thấy bước ngoặt nào theo bộ lọc này.'
+                          : 'No critical moments found for this filter.'}
+                    </p>
+                  ) : (
+                    (momentTab === 'highlights' ? criticalHighlights : criticalMomentsAll).map((m) => {
+                      const alreadyInSrs = Boolean(m.bestUci && srsAddedKeys.has(`${m.fenBefore}|${m.bestUci}`))
+                      return (
+                        <div key={m.ply} className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', padding: '0.55rem 0.7rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <strong className="mono" style={{ color: moveClassMeta[m.cls].color, fontSize: '0.84rem' }}>
+                              {m.moveNumber}.{m.color === 'b' ? '..' : ''}{m.san} {moveClassMeta[m.cls].symbol} {classLabel(m.cls)}
+                            </strong>
+                            <span className="subtle-text mono" style={{ fontSize: '0.7rem' }}>
+                              {m.evalBeforeLabel} → {m.evalAfterLabel} · {m.phase} · D{m.engineDepth ?? '?'}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: '0.78rem' }}>{lang === 'vi' ? m.reasonVi : m.reasonEn}</span>
+                          <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate(m.ply)}>
+                              {lang === 'vi' ? 'Xem' : 'Jump'}
+                            </button>
+                            {m.bestUci && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  navigate(m.ply)
+                                  setShowLine(false)
+                                  setRetrying(true)
+                                  setRetryHintLevel(0)
+                                  setRetryMessage(t(lang, 'retryPrompt'))
+                                }}
+                              >
+                                {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() =>
+                                onPlayFromFen(m.fenBefore, {
+                                  isPractice: true,
+                                  practiceGoal: m.suggestedGoal,
+                                  sourceGameId: game.id,
+                                  sourcePly: m.ply,
+                                  orientation: m.color,
+                                })
+                              }
+                            >
+                              {lang === 'vi' ? 'Luyện thế' : 'Practice'}
+                            </button>
+                            {m.bestUci && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={alreadyInSrs}
+                                onClick={() => {
+                                  upsertMistake({
+                                    fen: m.fenBefore,
+                                    bestMove: m.bestUci!,
+                                    playedMove: m.playedUci,
+                                    lossCp: m.lossCp,
+                                    source: 'review',
+                                    sourceGameId: game.id,
+                                    sourceGameLabel: gameDisplayLabel,
+                                    sourcePly: m.ply,
+                                    mistakeKind: m.kind,
+                                    label: `${m.san} (${m.cls})`,
+                                  })
+                                  setSrsVersion((v) => v + 1)
+                                }}
+                              >
+                                {alreadyInSrs ? (lang === 'vi' ? 'Đã ở SRS' : 'In SRS') : (lang === 'vi' ? '+ SRS' : '+ SRS')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+              ) : (
+            <div className="move-scroll" style={{ maxHeight: '200px' }}>
               <table className="moves-table" aria-label={t(lang, 'movesHeading')}>
                 <tbody>
                   {moveRows.map((row) => {
@@ -1282,6 +1612,8 @@ export function Review({
                   })}
                 </tbody>
               </table>
+            </div>
+              )}
             </div>
           )}
         </section>

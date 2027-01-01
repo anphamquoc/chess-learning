@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createGame } from './chess'
 import {
   MIN_PERFORMANCE_SAMPLE,
+  buildGuidedRetryHint,
   classifyGamePhase,
   classifyReviewedMove,
   computeMoveLossCp,
@@ -11,6 +12,7 @@ import {
   evaluateReviewedMove,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
+  extractCriticalMoments,
   formatEngineScore,
   formatUciPvToSan,
   whiteCpFromScore,
@@ -215,5 +217,92 @@ describe('review insights', () => {
     expect(phases.counts.endgame).toBe(20)
     expect(phases.opening).toBeGreaterThan(phases.middlegame!)
     expect(phases.endgame).toBeGreaterThan(phases.middlegame!)
+  })
+
+  it('extracts critical moments with mate transitions and respects user/neutral side filters (GJ-ENH-01)', () => {
+    const game = {
+      ...createGame(),
+      mode: 'local' as const,
+      moves: [
+        { from: 'f2' as const, to: 'f3' as const },
+        { from: 'e7' as const, to: 'e5' as const },
+        { from: 'g2' as const, to: 'g4' as const },
+        { from: 'd8' as const, to: 'h4' as const },
+      ],
+    }
+    const records = {
+      0: {
+        before: { bestMove: 'e2e4', score: { kind: 'cp' as const, value: 25 }, depth: 8, engine: 'sf' },
+        after: { bestMove: 'e7e5', score: { kind: 'cp' as const, value: 55 }, depth: 8, engine: 'sf' },
+      },
+      1: {
+        before: { bestMove: 'e7e5', score: { kind: 'cp' as const, value: 55 }, depth: 8, engine: 'sf' },
+        after: { bestMove: 'e2e4', score: { kind: 'cp' as const, value: -55 }, depth: 8, engine: 'sf' },
+      },
+      2: {
+        before: { bestMove: 'e2e3', score: { kind: 'cp' as const, value: -65 }, depth: 8, engine: 'sf' },
+        after: { bestMove: 'd8h4', score: { kind: 'mate' as const, value: 1 }, depth: 8, engine: 'sf' },
+      },
+      3: {
+        before: { bestMove: 'd8h4', score: { kind: 'mate' as const, value: 1 }, depth: 8, engine: 'sf' },
+        after: { bestMove: null, score: { kind: 'mate' as const, value: 0 }, depth: 0, engine: 'sf' },
+      },
+    }
+
+    const both = extractCriticalMoments({
+      game,
+      notation: ['f3', 'e5', 'g4', 'Qh4#'],
+      records,
+      userColor: null,
+      sideFilter: 'user', // must gracefully show both sides for neutral game
+      limit: 5,
+    })
+    expect(both.some((m) => m.san === 'Qh4#')).toBe(false)
+    expect(both[0].san).toBe('g4')
+    expect(both[0].kind).toBe('allowed_mate')
+    expect(both[0].color).toBe('w')
+    expect(both[0].moveNumber).toBe(2)
+
+    const blackOnly = extractCriticalMoments({
+      game,
+      notation: ['f3', 'e5', 'g4', 'Qh4#'],
+      records,
+      userColor: 'b',
+      sideFilter: 'user',
+    })
+    expect(blackOnly).toHaveLength(0)
+  })
+
+  it('builds progressive retry hints without exposing the answer before level 3 (GJ-ENH-02)', () => {
+    const fen = '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1'
+    const h1 = buildGuidedRetryHint({
+      fenBefore: fen,
+      bestUci: 'a1a8',
+      beforeScore: { kind: 'mate', value: 1 },
+      level: 1,
+      lang: 'vi',
+    })
+    expect(h1.highlightFrom).toBeUndefined()
+    expect(h1.showArrow).toBe(false)
+    expect(h1.text).toContain('chiếu hết')
+
+    const h2 = buildGuidedRetryHint({
+      fenBefore: fen,
+      bestUci: 'a1a8',
+      level: 2,
+      lang: 'vi',
+    })
+    expect(h2.highlightFrom).toBe('a1')
+    expect(h2.showArrow).toBe(false)
+
+    const h3 = buildGuidedRetryHint({
+      fenBefore: fen,
+      bestUci: 'a1a8',
+      pv: ['a1a8'],
+      level: 3,
+      lang: 'vi',
+    })
+    expect(h3.showArrow).toBe(true)
+    expect(h3.text).toContain('Ra8#')
   })
 })

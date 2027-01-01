@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { loadMistakes, reviewMistake, sanitizeMistakes, upsertMistake } from './mistakes'
+import {
+  countMistakesForGame,
+  deleteMistakesForGame,
+  detachMistakesForGame,
+  loadMistakes,
+  reviewMistake,
+  sanitizeMistakes,
+  upsertMistake,
+} from './mistakes'
 
 function memoryStorage(): Storage {
   const map = new Map<string, string>()
@@ -93,5 +101,50 @@ describe('mistake library & SRS', () => {
     expect(remaining.some((m) => m.playedMove === 'd8h4')).toBe(false)
     expect(remaining.some((m) => m.playedMove === 'g2g4')).toBe(true)
     expect(remaining.some((m) => m.source === 'manual')).toBe(true)
+  })
+
+  it('preserves SRS schedule on reanalysis dedup, links extra source games, and safely detaches or deletes on game removal (GJ-ENH-03)', () => {
+    const store = memoryStorage()
+    const now = 1_700_000_000_000
+    const fen = 'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2'
+    const first = upsertMistake(
+      { fen, bestMove: 'e2e3', playedMove: 'g2g4', source: 'review', sourceGameId: 'g1', sourceGameLabel: 'Game 1', sourcePly: 2, lossCp: 935 },
+      now,
+      store,
+    )
+    const scheduled = reviewMistake(first.id, 'good', now, store)!
+    expect(scheduled.intervalDays).toBe(1)
+    expect(scheduled.repetitions).toBe(1)
+
+    // Reanalyzing from a second game must NOT reset schedule or duplicate cards
+    const second = upsertMistake(
+      { fen, bestMove: 'e2e3', playedMove: 'g2g4', source: 'review', sourceGameId: 'g2', sourceGameLabel: 'Game 2', sourcePly: 2, lossCp: 935 },
+      now + 10_000,
+      store,
+    )
+    expect(second.id).toBe(first.id)
+    expect(second.intervalDays).toBe(1)
+    expect(second.repetitions).toBe(1)
+    expect(second.dueAt).toBe(scheduled.dueAt)
+    expect(second.extraSourceGames).toEqual([{ gameId: 'g2', ply: 2 }])
+    expect(countMistakesForGame('g1', store)).toBe(1)
+
+    // Detach preserves standalone snapshot with schedule intact
+    expect(detachMistakesForGame('g1', store)).toBe(1)
+    expect(countMistakesForGame('g1', store)).toBe(0)
+    const detached = loadMistakes(store)[0]
+    expect(detached.detached).toBe(true)
+    expect(detached.intervalDays).toBe(1)
+
+    // Delete removes only matching linked review mistakes
+    const m2 = upsertMistake(
+      { fen: '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1', bestMove: 'a1a8', source: 'review', sourceGameId: 'g3', sourcePly: 0 },
+      now,
+      store,
+    )
+    expect(m2.sourceGameId).toBe('g3')
+    expect(deleteMistakesForGame('g3', store)).toBe(1)
+    expect(loadMistakes(store)).toHaveLength(1)
+    expect(loadMistakes(store)[0].id).toBe(first.id)
   })
 })

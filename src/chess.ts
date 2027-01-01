@@ -40,6 +40,10 @@ export type GameRecord = {
   playerColor?: Color
   botElo?: number
   timeControlLabel?: string
+  isPractice?: boolean
+  practiceGoal?: 'win' | 'draw' | 'best'
+  sourceGameId?: string
+  sourcePly?: number
   favorite?: boolean
   tags?: string[]
   notes?: string
@@ -277,6 +281,7 @@ export function gameOutcome(record: GameRecord, position = buildPosition(record)
  * neutral games (local 2-player, EvE, or imported PGN without an assigned player color).
  */
 export function getPersonalPlayerColor(record: GameRecord): Color | null {
+  if (record.isPractice) return null
   if (record.playerColor === 'w' || record.playerColor === 'b') return record.playerColor
   if (record.mode === 'bot' && record.playVariant !== 'eve') return 'w'
   return null

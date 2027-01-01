@@ -39,6 +39,7 @@ test('GJ19-01: Black-start custom FEN attributes Qh4# to Black on move 2 in Play
 
   // Analysis view move table & per-color accuracy
   await page.getByRole('button', { name: /Phân tích ván đấu|Phân tích/ }).first().click()
+  await page.getByRole('tab', { name: 'Tất cả' }).click()
   const reviewRow = page.locator('.moves-table tbody tr').first()
   await expect(reviewRow.locator('th')).toHaveText('2.')
   await expect(reviewRow.locator('td').nth(0)).toHaveText('')

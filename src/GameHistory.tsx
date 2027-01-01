@@ -4,20 +4,21 @@ import type { Color, GameRecord } from './chess'
 import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconReview, IconSearch, IconTrash } from './Icons'
+import { countMistakesForGame } from './mistakes'
 import { detectOpening } from './openings'
 import type { Language } from './settings'
 
 const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 type ResultFilter = 'all' | 'win' | 'draw' | 'loss' | 'neutral' | 'active' | 'fav'
-type ModeFilter = 'all' | 'bot' | 'local'
+type ModeFilter = 'all' | 'bot' | 'local' | 'practice'
 
 interface GameHistoryProps {
   games: GameRecord[]
   language: Language
   onOpenGame: (game: GameRecord) => void
   onReviewGame: (game: GameRecord) => void
-  onDeleteGame: (id: string) => void
+  onDeleteGame: (id: string, removeLinkedSrs?: boolean) => void
   onImportGame: (game: GameRecord) => void
   onUpdateGameMeta: (game: GameRecord) => void
 }
@@ -59,8 +60,9 @@ export function GameHistory({
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
     return games.filter((entry) => {
-      if (modeFilter === 'bot' && entry.mode !== 'bot') return false
+      if (modeFilter === 'bot' && (entry.mode !== 'bot' || entry.isPractice)) return false
       if (modeFilter === 'local' && entry.mode === 'bot') return false
+      if (modeFilter === 'practice' && !entry.isPractice) return false
       if (resultFilter === 'fav' && !entry.favorite) return false
       const cls = classifyPersonalGameResult(entry)
       if (resultFilter !== 'all' && resultFilter !== 'fav' && cls !== resultFilter) return false
@@ -230,6 +232,7 @@ export function GameHistory({
           <option value="all">{t(language, 'filterAll')}</option>
           <option value="bot">{t(language, 'filterBot')}</option>
           <option value="local">{t(language, 'filterLocal')}</option>
+          <option value="practice">{language === 'vi' ? 'Luyện tập' : 'Practice'}</option>
         </select>
       </div>
 
@@ -284,6 +287,11 @@ export function GameHistory({
                           {entry.favorite ? '★' : '☆'}
                         </button>
                         <span className={`badge ${badgeClass}`}>{badgeText}</span>
+                        {entry.isPractice && (
+                          <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
+                            {language === 'vi' ? 'Luyện tập' : 'Practice'}
+                          </span>
+                        )}
                         <span>
                           {entry.mode === 'bot'
                             ? `${t(language, 'opponentBot')}${entry.botElo ? ` ~${entry.botElo}` : ''}`
@@ -336,18 +344,44 @@ export function GameHistory({
                           </button>
                         </>
                       )}
-                      {confirmId === entry.id ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => {
-                            onDeleteGame(entry.id)
-                            setConfirmId(null)
-                          }}
-                        >
-                          {t(language, 'confirmDelete')}
-                        </button>
-                      ) : (
+                      {confirmId === entry.id ? (() => {
+                        const linkedCount = countMistakesForGame(entry.id)
+                        return linkedCount > 0 ? (
+                          <div className="header-actions" style={{ gap: '0.3rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => {
+                                onDeleteGame(entry.id, false)
+                                setConfirmId(null)
+                              }}
+                            >
+                              {language === 'vi' ? `Xóa (giữ ${linkedCount} SRS)` : `Delete (keep ${linkedCount} SRS)`}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => {
+                                onDeleteGame(entry.id, true)
+                                setConfirmId(null)
+                              }}
+                            >
+                              {language === 'vi' ? 'Xóa cả SRS' : 'Delete + SRS'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => {
+                              onDeleteGame(entry.id, false)
+                              setConfirmId(null)
+                            }}
+                          >
+                            {t(language, 'confirmDelete')}
+                          </button>
+                        )
+                      })() : (
                         <button
                           type="button"
                           className="btn btn-ghost btn-icon"

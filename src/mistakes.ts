@@ -14,7 +14,11 @@ export interface MistakeItem {
   lossCp?: number
   source: MistakeSource
   sourceGameId?: string
+  sourceGameLabel?: string
   sourcePly?: number
+  extraSourceGames?: Array<{ gameId: string; ply: number }>
+  mistakeKind?: string
+  detached?: boolean
   puzzleId?: string
   objective?: 'mate' | 'move'
   schedulerVersion?: string
@@ -134,7 +138,9 @@ export function upsertMistake(
     lossCp?: number
     source: MistakeSource
     sourceGameId?: string
+    sourceGameLabel?: string
     sourcePly?: number
+    mistakeKind?: string
     puzzleId?: string
     objective?: 'mate' | 'move'
     label?: string
@@ -155,17 +161,33 @@ export function upsertMistake(
   } catch {
     existing = null
   }
+  const extraSourceGames = (() => {
+    if (!existing) return undefined
+    const prev = Array.isArray(existing.extraSourceGames) ? [...existing.extraSourceGames] : []
+    if (
+      input.sourceGameId &&
+      input.sourcePly !== undefined &&
+      (input.sourceGameId !== existing.sourceGameId || input.sourcePly !== existing.sourcePly) &&
+      !prev.some((g) => g.gameId === input.sourceGameId && g.ply === input.sourcePly)
+    ) {
+      prev.push({ gameId: input.sourceGameId, ply: input.sourcePly })
+    }
+    return prev.length > 0 ? prev : existing.extraSourceGames
+  })()
   const item: MistakeItem = existing
     ? {
         ...existing,
         lossCp: input.lossCp ?? existing.lossCp,
         playedMove: input.playedMove ?? existing.playedMove,
-        sourceGameId: input.sourceGameId ?? existing.sourceGameId,
-        sourcePly: input.sourcePly ?? existing.sourcePly,
+        sourceGameId: existing.sourceGameId ?? input.sourceGameId,
+        sourceGameLabel: existing.sourceGameLabel ?? input.sourceGameLabel,
+        sourcePly: existing.sourcePly ?? input.sourcePly,
+        ...(extraSourceGames ? { extraSourceGames } : {}),
+        mistakeKind: input.mistakeKind ?? existing.mistakeKind,
         puzzleId: input.puzzleId ?? existing.puzzleId,
         objective: input.objective ?? existing.objective,
         schedulerVersion: existing.schedulerVersion ?? 'sm2-v1',
-        label: input.label ?? existing.label,
+        label: existing.label ?? input.label,
       }
     : {
         id,
@@ -175,7 +197,9 @@ export function upsertMistake(
         lossCp: input.lossCp,
         source: input.source,
         sourceGameId: input.sourceGameId,
+        sourceGameLabel: input.sourceGameLabel,
         sourcePly: input.sourcePly,
+        mistakeKind: input.mistakeKind,
         puzzleId: input.puzzleId,
         objective: input.objective,
         schedulerVersion: 'sm2-v1',
@@ -193,6 +217,47 @@ export function upsertMistake(
     // Ignore storage quota errors.
   }
   return item
+}
+
+export function countMistakesForGame(gameId: string, storage: Storage = appStorage): number {
+  return loadMistakes(storage).filter((m) => m.source === 'review' && m.sourceGameId === gameId).length
+}
+
+/**
+ * Preserves personal SRS drills as standalone snapshots when their source game is deleted.
+ * Never alters SM-2 scheduling or unrelated puzzle progress.
+ */
+export function detachMistakesForGame(gameId: string, storage: Storage = appStorage): number {
+  let updated = 0
+  try {
+    for (const item of loadMistakes(storage)) {
+      if (item.source === 'review' && item.sourceGameId === gameId) {
+        storage.setItem(
+          KEY_PREFIX + item.id,
+          JSON.stringify({ ...item, sourceGameId: undefined, detached: true }),
+        )
+        updated += 1
+      }
+    }
+  } catch {
+    return updated
+  }
+  return updated
+}
+
+export function deleteMistakesForGame(gameId: string, storage: Storage = appStorage): number {
+  let removed = 0
+  try {
+    for (const item of loadMistakes(storage)) {
+      if (item.source === 'review' && item.sourceGameId === gameId) {
+        storage.removeItem(KEY_PREFIX + item.id)
+        removed += 1
+      }
+    }
+  } catch {
+    return removed
+  }
+  return removed
 }
 
 export function reviewMistake(

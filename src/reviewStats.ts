@@ -16,6 +16,7 @@ type Sample = {
   recordedAt: number
   retried?: boolean
   solved?: boolean
+  assisted?: boolean
 }
 
 function reviewKey(gameId: string, ply: number) {
@@ -64,14 +65,24 @@ export function rememberReview(
   }
 }
 
-export function rememberReviewRetry(gameId: string, ply: number, solved: boolean) {
+export function rememberReviewRetry(
+  gameId: string,
+  ply: number,
+  solved: boolean,
+  assisted = false,
+) {
   const key = reviewKey(gameId, ply)
   const previous = readSample(key)
   if (!previous) return false
   try {
     appStorage.setItem(
       key,
-      JSON.stringify({ ...previous, retried: true, solved: previous.solved || solved }),
+      JSON.stringify({
+        ...previous,
+        retried: true,
+        solved: previous.solved || (solved && !assisted),
+        assisted: previous.assisted || assisted,
+      }),
     )
     return true
   } catch {

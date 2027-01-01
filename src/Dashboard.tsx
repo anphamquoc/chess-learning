@@ -82,10 +82,14 @@ export function Dashboard({
     }
   }, [])
 
-  const dueMistakes = useMemo(
-    () => loadMistakes().filter((m) => !m.mastered && m.dueAt <= Date.now()).length,
-    [],
-  )
+  const { dueMistakes, personalDueMistakes } = useMemo(() => {
+    const now = Date.now()
+    const due = loadMistakes().filter((m) => !m.mastered && m.dueAt <= now)
+    return {
+      dueMistakes: due.length,
+      personalDueMistakes: due.filter((m) => m.source === 'review').length,
+    }
+  }, [])
   const [planBudget, setPlanBudget] = useState<15 | 30 | 60>(30)
   const dailyPlanBlocks = useMemo(
     () =>
@@ -195,6 +199,11 @@ export function Dashboard({
           <span className="stat-label">{t(language, 'statDueMistakes')}</span>
           <span className="stat-value">{dueMistakes}</span>
           <span className="subtle-text">
+            {language === 'vi'
+              ? `Lỗi từ ván của mình: ${personalDueMistakes} đến hạn`
+              : `From my games: ${personalDueMistakes} due`}
+          </span>
+          <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
             {reviewed?.enoughEvidence
               ? `${reviewed.largeLosses} / ${reviewed.sampleCount} ${t(language, 'pliesUnit')}`
               : t(language, 'reviewInsightEmpty')}

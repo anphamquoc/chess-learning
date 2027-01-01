@@ -238,6 +238,7 @@ export function StudyHub({
   // ---------- Mistakes (SRS) ----------
   const [mistakes, setMistakes] = useState<MistakeItem[]>(() => loadMistakes())
   const [srsFilter, setSrsFilter] = useState<'all' | 'due' | 'mastered'>('all')
+  const [srsDeck, setSrsDeck] = useState<'all' | 'personal' | 'catalog'>('all')
   const [activeMistakeId, setActiveMistakeId] = useState<string | null>(() => loadMistakes()[0]?.id ?? null)
   const [srsStatus, setSrsStatus] = useState('')
   const [srsFeedback, setSrsFeedback] = useState('')
@@ -571,7 +572,10 @@ export function StudyHub({
 
   const nowMs = Date.now()
   const dueCount = mistakes.filter((m) => !m.mastered && m.dueAt <= nowMs).length
+  const personalCount = mistakes.filter((m) => m.source === 'review').length
   const visibleMistakes = mistakes.filter((m) => {
+    if (srsDeck === 'personal' && m.source !== 'review') return false
+    if (srsDeck === 'catalog' && m.source === 'review') return false
     if (srsFilter === 'due') return !m.mastered && m.dueAt <= nowMs
     if (srsFilter === 'mastered') return m.mastered
     return true
@@ -681,6 +685,11 @@ export function StudyHub({
                 <div className="panel-head">
                   <h2>{activeMistake.label ?? activeMistake.source}</h2>
                   <div className="header-actions">
+                    {activeMistake.source === 'review' && (
+                      <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
+                        {lang === 'vi' ? 'Ván của tôi' : 'My Games'}
+                      </span>
+                    )}
                     <span className={srsSolved ? 'badge badge-active' : 'badge badge-draw'} style={{ fontSize: '0.7rem' }}>
                       {srsSolved
                         ? lang === 'vi' ? 'Đã xác thực nước đi' : 'Move-verified'
@@ -715,6 +724,13 @@ export function StudyHub({
                       ? `Lịch hiện tại: ${activeMistake.mastered ? 'Đã thuộc' : activeMistake.intervalDays === 0 ? 'Đến hạn ngay' : `${activeMistake.intervalDays} ngày`} · lặp ${activeMistake.repetitions} · hệ số ${activeMistake.ease.toFixed(2)}`
                       : `Schedule: ${activeMistake.mastered ? 'Mastered' : activeMistake.intervalDays === 0 ? 'Due now' : `${activeMistake.intervalDays}d`} · reps ${activeMistake.repetitions} · ease ${activeMistake.ease.toFixed(2)}`}
                   </div>
+                  {activeMistake.source === 'review' && (
+                    <div className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                      {lang === 'vi'
+                        ? `Nguồn: ${activeMistake.sourceGameLabel ?? 'Ván đã phân tích'}${activeMistake.detached ? ' (bản chụp độc lập)' : ''}${activeMistake.extraSourceGames?.length ? ` · +${activeMistake.extraSourceGames.length} ván khác` : ''}`
+                        : `Source: ${activeMistake.sourceGameLabel ?? 'Analyzed game'}${activeMistake.detached ? ' (standalone snapshot)' : ''}${activeMistake.extraSourceGames?.length ? ` · +${activeMistake.extraSourceGames.length} more` : ''}`}
+                    </div>
+                  )}
                   <div className="header-actions">
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSrsHint(true)}>
                       <IconHint size={14} />
@@ -790,6 +806,23 @@ export function StudyHub({
                   </button>
                 </div>
                 <div className="panel-body">
+                  <div className="chip-row" role="group" aria-label={lang === 'vi' ? 'Nhóm SRS' : 'SRS deck'}>
+                    {([
+                      ['all', `${lang === 'vi' ? 'Mọi nguồn' : 'All decks'} (${mistakes.length})`],
+                      ['personal', `${lang === 'vi' ? 'Ván của tôi' : 'My Games'} (${personalCount})`],
+                      ['catalog', `${lang === 'vi' ? 'Câu đố & Khác' : 'Catalog & Other'} (${mistakes.length - personalCount})`],
+                    ] as const).map(([d, label]) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className="chip"
+                        aria-pressed={srsDeck === d}
+                        onClick={() => setSrsDeck(d)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <div className="chip-row" role="group" aria-label="SRS filter">
                     {([
                       ['all', lang === 'vi' ? 'Tất cả' : 'All'],

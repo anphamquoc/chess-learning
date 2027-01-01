@@ -95,6 +95,7 @@ interface PlayViewProps {
   onResign: () => void
   onAgreeDraw: () => void
   onUndo: () => void
+  onResetPractice?: () => void
   onRematch: () => void
   onRetryBot: () => void
   onRetrySave: () => void
@@ -136,6 +137,7 @@ export function PlayView({
   onResign,
   onAgreeDraw,
   onUndo,
+  onResetPractice,
   onRematch,
   onRetryBot,
   onRetrySave,
@@ -336,6 +338,20 @@ export function PlayView({
         <div className="page-title-group">
           <h1 className="page-title">{t(lang, 'playTitle')}</h1>
           <p className="page-subtitle">
+            {game.isPractice && (
+              <>
+                <span className="badge badge-active" style={{ marginInlineEnd: '0.4rem' }}>
+                  {lang === 'vi' ? 'Chế độ luyện tập' : 'Practice'}
+                </span>
+                {game.practiceGoal && (
+                  <span>
+                    {lang === 'vi'
+                      ? `Mục tiêu: ${game.practiceGoal === 'win' ? 'Thắng' : game.practiceGoal === 'draw' ? 'Giữ hòa' : 'Tìm nước tốt nhất'} · `
+                      : `Goal: ${game.practiceGoal === 'win' ? 'Win' : game.practiceGoal === 'draw' ? 'Hold draw' : 'Best move'} · `}
+                  </span>
+                )}
+              </>
+            )}
             {game.mode === 'bot'
               ? `${t(lang, 'opponentBot')}${game.botElo ? ` ~${game.botElo}` : ''} · ${
                   humanColor === 'w' ? t(lang, 'sideWhite') : t(lang, 'sideBlack')
@@ -343,6 +359,11 @@ export function PlayView({
               : t(lang, 'opponentLocal')}
             {' · '}
             {game.timeControlLabel ?? (game.clock ? 'Fischer' : t(lang, 'untimed'))}
+            {game.isPractice && (
+              <span>
+                {lang === 'vi' ? ' (không tính W/D/L chính thức)' : ' (excluded from official W/D/L)'}
+              </span>
+            )}
             {opening && (
               <>
                 {' · '}
@@ -352,6 +373,16 @@ export function PlayView({
           </p>
         </div>
         <div className="header-actions">
+          {game.isPractice && game.moves.length > 0 && onResetPractice && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onResetPractice}
+            >
+              <IconRefresh size={14} />
+              {lang === 'vi' ? 'Đặt lại thế cờ' : 'Reset position'}
+            </button>
+          )}
           <div className="tab-bar" role="group" aria-label={t(lang, 'boardSizeLabel')}>
             {(['compact', 'normal', 'large'] as const).map((sz) => (
               <button
