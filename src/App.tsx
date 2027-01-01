@@ -850,7 +850,12 @@ export function App() {
             onMove={handleMove}
             onToggleClock={toggleClock}
             onGoToPly={goToPly}
-            onResign={() => updateGame(resign(game), true)}
+            onResign={() => {
+              const current = activeGame.current
+              if (current.id !== game.id) return
+              const next = resign(current)
+              if (next !== current) updateGame(next, true)
+            }}
             onAgreeDraw={() => updateGame(agreeDraw(game), true)}
             onUndo={handleUndo}
             onResetPractice={() => updateGame(undoMoves(game, game.moves.length))}

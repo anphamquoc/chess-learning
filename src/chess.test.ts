@@ -139,6 +139,30 @@ describe('local chess games', () => {
     expect(resign(ended)).toBe(ended)
   })
 
+  it.each(['standard', 'coach', 'test'] as const)('resigns the human side on either turn in %s mode', (playVariant) => {
+    for (const playerColor of ['w', 'b'] as const) {
+      for (const moves of [[], [['e2', 'e4']] as Array<[MoveInput['from'], MoveInput['to']]>]) {
+        const game = { ...playSequence(...moves), mode: 'bot' as const, playerColor, playVariant }
+        const ended = resign(game)
+        const reloaded: GameRecord = JSON.parse(JSON.stringify(ended))
+        const winner = playerColor === 'w' ? 'b' : 'w'
+        const result = playerColor === 'w' ? '0-1' : '1-0'
+        expect(reloaded.resignedBy).toBe(playerColor)
+        expect(gameOutcome(reloaded)).toEqual({ winner, reason: 'resignation' })
+        expect(classifyPersonalGameResult(reloaded)).toBe('loss')
+        expect(exportGamePgn(reloaded)).toContain(`[Result "${result}"]`)
+        expect(reloaded.moves).toHaveLength(moves.length)
+        expect(resign(ended)).toBe(ended)
+        expect(playMove(ended, { from: moves.length ? 'e7' : 'e2', to: moves.length ? 'e5' : 'e4' })).toBeNull()
+      }
+    }
+  })
+
+  it('does not resign either side of a bot-vs-bot game', () => {
+    const game = { ...createGame(), mode: 'bot' as const, playVariant: 'eve' as const }
+    expect(resign(game)).toBe(game)
+  })
+
   it('undoes moves and clears resignation state', () => {
     const record = playSequence(['e2', 'e4'], ['e7', 'e5'], ['g1', 'f3'])
     const resigned = resign(record)

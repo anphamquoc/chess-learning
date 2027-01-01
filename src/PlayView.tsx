@@ -989,15 +989,17 @@ export function PlayView({
                     {t(lang, 'agreeDraw')}
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  disabled={loading}
-                  onClick={onResign}
-                >
-                  <IconFlag size={14} />
-                  {t(lang, 'resign')}
-                </button>
+                {game.playVariant !== 'eve' && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={loading}
+                    onClick={onResign}
+                  >
+                    <IconFlag size={14} />
+                    {t(lang, 'resign')}
+                  </button>
+                )}
               </div>
             )}
           </div>

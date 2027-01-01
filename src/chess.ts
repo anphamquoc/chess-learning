@@ -188,6 +188,7 @@ export function playMove(record: GameRecord, move: MoveInput, now = Date.now()):
 export function resign(record: GameRecord): GameRecord {
   const position = buildPosition(record)
 
+  if (record.playVariant === 'eve') return record
   if (record.resignedBy || record.timedOutBy || record.drawAgreed || record.importedResult || position.isGameOver())
     return record
   const now = Date.now()
@@ -197,7 +198,7 @@ export function resign(record: GameRecord): GameRecord {
   return {
     ...record,
     ...(record.clock && { clock: pauseClock(record.clock, position.turn(), now) }),
-    resignedBy: position.turn(),
+    resignedBy: record.mode === 'bot' ? record.playerColor ?? 'w' : position.turn(),
     updatedAt: new Date(now).toISOString(),
   }
 }
