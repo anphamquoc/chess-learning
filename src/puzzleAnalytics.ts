@@ -6,7 +6,7 @@ import {
 } from './puzzleLifecycle'
 import type { PuzzleAttempt, PuzzleProgress, RatingLedgerEntry } from './puzzleLifecycle'
 import type { PackPuzzle } from './puzzlePack'
-import { loadRushHighScores } from './trainingData'
+import { loadChallengeHistory, loadRushHighScores } from './trainingData'
 import type { RushMode } from './trainingData'
 
 export interface GroupAccuracyRow {
@@ -23,6 +23,7 @@ export interface PuzzleAnalyticsSnapshot {
   installedUnique: number
   independentlySolvedInScope: number
   attemptedInScope: number
+  seenInScope: number
   notSolvedInScope: number
   unseenInScope: number
   masteredInScope: number
@@ -72,28 +73,57 @@ export function computePuzzleAnalytics(
   const installedById = new Map<string, PackPuzzle>()
   for (const p of installedPool) installedById.set(p.id, p)
 
+  // Match Training's Unseen filter exactly by including cross-mode Survival/Rush/Streak/SRS IDs.
+  const crossModeSeenIds = new Set<string>()
+  let dueSrsCount = 0
+  try {
+    const mistakes = loadMistakes(s)
+    for (const m of mistakes) {
+      if (m.puzzleId) crossModeSeenIds.add(m.puzzleId)
+      if (!m.mastered && m.dueAt <= now) dueSrsCount += 1
+    }
+  } catch {
+    dueSrsCount = 0
+  }
+  try {
+    for (const run of loadChallengeHistory(s)) {
+      for (const pid of run.failedPuzzleIds) {
+        if (pid) crossModeSeenIds.add(pid)
+      }
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+
   let independentlySolvedInScope = 0
   let attemptedInScope = 0
+  let seenInScope = 0
   let unseenInScope = 0
   let masteredInScope = 0
 
   for (const [id] of installedById) {
     const prog = progressMap[id]
-    if (!prog || (prog.attempts === 0 && !prog.everSolvedIndependently && !prog.latestOutcome)) {
+    const seenInProgress = Boolean(
+      prog && (prog.attempts > 0 || prog.everSolvedIndependently || prog.latestOutcome),
+    )
+    const isSeen = seenInProgress || crossModeSeenIds.has(id)
+    if (!isSeen) {
       unseenInScope += 1
       continue
     }
-    if (prog.attempts > 0) attemptedInScope += 1
-    if (prog.everSolvedIndependently) independentlySolvedInScope += 1
-    if (prog.masteryState === 'MASTERED') masteredInScope += 1
+    seenInScope += 1
+    if ((prog?.attempts ?? 0) > 0 || crossModeSeenIds.has(id)) attemptedInScope += 1
+    if (prog?.everSolvedIndependently) independentlySolvedInScope += 1
+    if (prog?.masteryState === 'MASTERED') masteredInScope += 1
   }
 
   let allTimeSolved = 0
-  let allTimeAttempted = 0
+  const allTimeAttemptedIds = new Set<string>(crossModeSeenIds)
   for (const prog of Object.values(progressMap)) {
     if (prog.everSolvedIndependently) allTimeSolved += 1
-    if (prog.attempts > 0) allTimeAttempted += 1
+    if (prog.attempts > 0) allTimeAttemptedIds.add(prog.puzzleId)
   }
+  const allTimeAttempted = allTimeAttemptedIds.size
 
   // First-attempt independent accuracy (strict denominator: excludes ABANDONED & SKIPPED)
   const firstByPuzzle = new Map<string, PuzzleAttempt>()
@@ -181,19 +211,13 @@ export function computePuzzleAnalytics(
     }))
     .sort((a, b) => a.rate - b.rate)
 
-  let dueSrsCount: number
-  try {
-    dueSrsCount = loadMistakes(s).filter((m) => !m.mastered && m.dueAt <= now).length
-  } catch {
-    dueSrsCount = 0
-  }
-
   const ratingTrend = Object.values(ledger).sort((a, b) => a.at.localeCompare(b.at))
 
   return {
     installedUnique: installedById.size,
     independentlySolvedInScope,
     attemptedInScope,
+    seenInScope,
     notSolvedInScope: Math.max(0, installedById.size - independentlySolvedInScope),
     unseenInScope,
     masteredInScope,

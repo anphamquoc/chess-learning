@@ -400,13 +400,13 @@ export function StatsView({
               <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
                 {catalogStatus === 'ready'
                   ? language === 'vi'
-                    ? `Trong kho máy (${puzzleStats.installedUnique.toLocaleString()} câu) · Thành thạo: ${puzzleStats.masteredInScope}${
+                    ? `Trong kho máy (${puzzleStats.installedUnique.toLocaleString()} câu) · Đã gặp: ${puzzleStats.seenInScope.toLocaleString()} · Thành thạo: ${puzzleStats.masteredInScope}${
                         puzzleStats.allTimeSolved !== puzzleStats.independentlySolvedInScope ||
                         puzzleStats.allTimeAttempted > puzzleStats.attemptedInScope
                           ? ` · Toàn tài khoản: ${puzzleStats.allTimeSolved} giải độc lập / ${puzzleStats.allTimeAttempted} đã thử`
                           : ''
                       }`
-                    : `Local cache (${puzzleStats.installedUnique.toLocaleString()}) · Mastered: ${puzzleStats.masteredInScope}${
+                    : `Local cache (${puzzleStats.installedUnique.toLocaleString()}) · Seen: ${puzzleStats.seenInScope.toLocaleString()} · Mastered: ${puzzleStats.masteredInScope}${
                         puzzleStats.allTimeSolved !== puzzleStats.independentlySolvedInScope ||
                         puzzleStats.allTimeAttempted > puzzleStats.attemptedInScope
                           ? ` · Account total: ${puzzleStats.allTimeSolved} solved / ${puzzleStats.allTimeAttempted} attempted`

@@ -682,8 +682,9 @@ export function Training({
   }
 
   function applyFilterChanges(nextFilters: TrainingFilters) {
+    const statusChanged = nextFilters.status !== filters.status
     setFilters(nextFilters)
-    if (!userInteractedRef.current || solved || !active) {
+    if (statusChanged || !userInteractedRef.current || solved || !active) {
       loadNext(nextFilters, new Set(), false)
     } else {
       setStatus(

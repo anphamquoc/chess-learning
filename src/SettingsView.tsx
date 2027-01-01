@@ -1,6 +1,6 @@
 import type { AuthUser } from './authClient'
 import type { GameRecord } from './chess'
-import { GameData } from './GameData'
+import { GameData, loadLastGameBackupMeta } from './GameData'
 import { t } from './i18n'
 import { IconMoon, IconSun } from './Icons'
 import type { AppSettings, BoardTheme } from './settings'
@@ -22,6 +22,7 @@ interface SettingsProps {
 
 export function Settings({ settings, user = null, onOpenAuth, onChange, onUpdateGames }: SettingsProps) {
   const lang = settings.language
+  const backupMeta = loadLastGameBackupMeta()
 
   function patch(partial: Partial<AppSettings>) {
     onChange({ ...settings, ...partial })
@@ -184,8 +185,24 @@ export function Settings({ settings, user = null, onOpenAuth, onChange, onUpdate
               <tbody>
                 <tr>
                   <td><strong>{lang === 'vi' ? 'Ván đấu' : 'Games'}</strong></td>
-                  <td className="mono">{lang === 'vi' ? 'PostgreSQL (/api/sync) + RAM phiên' : 'PostgreSQL (/api/sync) + Session RAM'}</td>
-                  <td>{lang === 'vi' ? 'Merge theo updatedAt, kiểm tra revision chống ghi đè.' : 'Merged by updatedAt with revision guard.'}</td>
+                  <td className="mono">
+                    {lang === 'vi'
+                      ? 'IndexedDB (cục bộ, chính) · /api/sync (sao lưu thủ công tùy chọn)'
+                      : 'IndexedDB (local, primary) · /api/sync (optional manual backup)'}
+                  </td>
+                  <td>
+                    {lang === 'vi'
+                      ? `Lưu bền vững trên thiết bị (IndexedDB). Sao lưu đám mây thủ công (/api/sync) merge theo updatedAt + revision guard; tách biệt với đồng bộ tiến độ tự động. (${
+                          backupMeta
+                            ? `Sao lưu gần nhất: Rev ${backupMeta.revision} · ${backupMeta.count} ván`
+                            : 'Chưa sao lưu đám mây'
+                        })`
+                      : `Persisted locally on device (IndexedDB). Optional manual cloud backup (/api/sync) merges by updatedAt with revision guard; separate from auto progress sync. (${
+                          backupMeta
+                            ? `Last backup: Rev ${backupMeta.revision} · ${backupMeta.count} games`
+                            : 'Not backed up to cloud yet'
+                        })`}
+                  </td>
                 </tr>
                 <tr>
                   <td><strong>{lang === 'vi' ? 'Tiến độ câu đố & SRS' : 'Puzzle Progress & SRS'}</strong></td>

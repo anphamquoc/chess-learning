@@ -43,7 +43,7 @@ test('Unseen filter excludes puzzles missed in Survival and due in SRS', async (
   )
 
   await page.goto('/#/training')
-  await page.getByRole('button', { name: 'Bộ lọc' }).click()
+  await page.getByRole('button', { name: 'Bộ lọc', exact: true }).click()
   await expect(page.getByRole('option', { name: /Đã làm sai \(1\)/ })).toBeAttached()
   await page.getByRole('combobox').filter({ hasText: /Chưa từng gặp/ }).selectOption('unseen')
   await page.getByRole('button', { name: /Áp dụng/ }).click()
