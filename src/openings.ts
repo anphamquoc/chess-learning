@@ -1,4 +1,4 @@
-import { buildPosition, gameOutcome } from './chess'
+import { buildPosition, gameOutcome, getPersonalPlayerColor } from './chess'
 import type { GameRecord } from './chess'
 
 export interface OpeningEntry {
@@ -378,9 +378,11 @@ export function computeOpeningStats(games: readonly GameRecord[]): OpeningStatRo
       losses: 0,
     }
     row.games += 1
-    if (outcome.winner === null) row.draws += 1
-    else {
-      const userColor = game.mode === 'bot' ? game.playerColor ?? 'w' : 'w'
+    if (outcome.winner === null) {
+      row.draws += 1
+    } else {
+      const userColor = getPersonalPlayerColor(game)
+      if (!userColor) continue
       if (outcome.winner === userColor) row.wins += 1
       else row.losses += 1
     }

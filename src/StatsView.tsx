@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { computeBotStats } from './bots'
-import { buildPosition, gameOutcome } from './chess'
+import { buildPosition, gameOutcome, getPersonalPlayerColor } from './chess'
 import type { GameRecord } from './chess'
 import { endgameExercises, loadCompletedEndgames } from './endgames'
 import { t } from './i18n'
@@ -136,7 +136,8 @@ export function StatsView({
     for (const g of games) {
       const outcome = gameOutcome(g, buildPosition(g))
       if (!outcome) continue
-      const side = g.mode === 'bot' ? g.playerColor ?? 'w' : 'w'
+      const side = getPersonalPlayerColor(g)
+      if (!side) continue
       if (outcome.winner === null) stats[side].draw += 1
       else if (outcome.winner === side) stats[side].win += 1
       else stats[side].loss += 1
@@ -152,8 +153,10 @@ export function StatsView({
     for (const g of games) {
       const outcome = gameOutcome(g, buildPosition(g))
       if (!outcome) continue
+      const side = getPersonalPlayerColor(g)
+      if (!side) continue
       gamesCompleted += 1
-      if (outcome.winner === (g.mode === 'bot' ? g.playerColor ?? 'w' : 'w')) gamesWon += 1
+      if (outcome.winner === side) gamesWon += 1
     }
     let puzzleAttempts = 0
     let puzzleSolved = 0

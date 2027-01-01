@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   agreeDraw,
   buildPosition,
+  classifyPersonalGameResult,
   createGame,
   exportGamePgn,
   gameOutcome,
@@ -304,5 +305,28 @@ describe('local chess games', () => {
       importGamePgn('[Result "1-0"]\n\n1. f3 e5 2. g4 Qh4# 1-0', 'vi'),
     ).toThrow(/mâu thuẫn.*0-1/)
     expect(() => importGamePgn('', 'vi')).toThrow(/trống/)
+  })
+
+  it('classifies neutral imported PGNs separately from personal wins/losses/draws (GJ14-03)', () => {
+    const neutralWin = importGamePgn('[Result "1-0"]\n\n1. e4 e5 1-0', 'vi')
+    expect(neutralWin.playerColor).toBeUndefined()
+    expect(classifyPersonalGameResult(neutralWin)).toBe('neutral')
+
+    const neutralBlack = importGamePgn('[Result "0-1"]\n\n1. e4 e5 0-1', 'vi')
+    expect(classifyPersonalGameResult(neutralBlack)).toBe('neutral')
+
+    const neutralDraw = importGamePgn('[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2', 'vi')
+    expect(classifyPersonalGameResult(neutralDraw)).toBe('neutral')
+
+    const asWhiteWin = importGamePgn('[Result "1-0"]\n\n1. e4 e5 1-0', 'vi', 'w')
+    expect(asWhiteWin.playerColor).toBe('w')
+    expect(classifyPersonalGameResult(asWhiteWin)).toBe('win')
+
+    const asBlackLoss = importGamePgn('[Result "1-0"]\n\n1. e4 e5 1-0', 'vi', 'b')
+    expect(asBlackLoss.playerColor).toBe('b')
+    expect(classifyPersonalGameResult(asBlackLoss)).toBe('loss')
+
+    const asBlackDraw = importGamePgn('[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2', 'vi', 'b')
+    expect(classifyPersonalGameResult(asBlackDraw)).toBe('draw')
   })
 })

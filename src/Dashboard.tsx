@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { buildPosition, gameOutcome } from './chess'
+import { buildPosition, classifyPersonalGameResult, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
 import { loadCompletedEndgames, endgameExercises } from './endgames'
+import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
 import { IconPlay, IconPuzzle, IconReview, IconSparkles } from './Icons'
 import { buildAdaptiveDailyPlan } from './insights'
@@ -24,15 +25,6 @@ interface DashboardProps {
   onOpenStudy: () => void
 }
 
-function classifyGameForUser(entry: GameRecord): 'win' | 'loss' | 'draw' | 'active' {
-  const pos = buildPosition(entry)
-  const outcome = gameOutcome(entry, pos)
-  if (!outcome) return 'active'
-  if (outcome.winner === null) return 'draw'
-  const userColor = entry.mode === 'bot' ? entry.playerColor ?? 'w' : 'w'
-  return outcome.winner === userColor ? 'win' : 'loss'
-}
-
 export function Dashboard({
   games,
   language,
@@ -52,20 +44,24 @@ export function Dashboard({
     let wins = 0
     let draws = 0
     let losses = 0
+    let neutralCompleted = 0
     let activeCount = 0
     let unfinished: GameRecord | null = null
     for (const entry of games) {
-      const result = classifyGameForUser(entry)
+      const result = classifyPersonalGameResult(entry)
       if (result === 'active') {
         activeCount += 1
         if (!unfinished) unfinished = entry
       } else if (result === 'win') wins += 1
       else if (result === 'draw') draws += 1
       else if (result === 'loss') losses += 1
+      else neutralCompleted += 1
     }
-    const completed = wins + draws + losses
-    return { total: games.length, completed, activeCount, wins, draws, losses, unfinished }
+    const personalCompleted = wins + draws + losses
+    const completed = personalCompleted + neutralCompleted
+    return { total: games.length, completed, personalCompleted, neutralCompleted, activeCount, wins, draws, losses, unfinished }
   }, [games])
+  const backupMeta = useMemo(() => loadLastGameBackupMeta(), [])
 
   const { plan, dailySummary, streak, puzzleRating } = useMemo(() => {
     try {
@@ -107,9 +103,9 @@ export function Dashboard({
 
   const reviewed = useMemo(() => reviewSummary(), [])
   const recent = games.slice(0, 6)
-  const winPct = stats.completed ? (stats.wins / stats.completed) * 100 : 0
-  const drawPct = stats.completed ? (stats.draws / stats.completed) * 100 : 0
-  const lossPct = stats.completed ? (stats.losses / stats.completed) * 100 : 0
+  const winPct = stats.personalCompleted ? (stats.wins / stats.personalCompleted) * 100 : 0
+  const drawPct = stats.personalCompleted ? (stats.draws / stats.personalCompleted) * 100 : 0
+  const lossPct = stats.personalCompleted ? (stats.losses / stats.personalCompleted) * 100 : 0
   const puzzlePct = Math.min(100, (dailySummary.uniqueSolvedToday / dailyGoal) * 100)
 
   return (
@@ -168,7 +164,7 @@ export function Dashboard({
         <div className="stat-card">
           <span className="stat-label">{t(language, 'statRecord')}</span>
           <span className="stat-value">
-            {stats.completed ? `${Math.round(winPct)}%` : '—'}
+            {stats.personalCompleted ? `${Math.round(winPct)}%` : '—'}
           </span>
           <div className="wdl-bar" aria-hidden="true">
             <div className="wdl-win" style={{ width: `${winPct}%` }} />
@@ -177,8 +173,8 @@ export function Dashboard({
           </div>
           <span className="subtle-text mono">
             {language === 'vi'
-              ? `${stats.wins}T · ${stats.draws}H · ${stats.losses}B`
-              : `${stats.wins}W · ${stats.draws}D · ${stats.losses}L`}
+              ? `${stats.wins}T · ${stats.draws}H · ${stats.losses}B${stats.neutralCompleted > 0 ? ` (${stats.neutralCompleted} trung lập)` : ''}`
+              : `${stats.wins}W · ${stats.draws}D · ${stats.losses}L${stats.neutralCompleted > 0 ? ` (${stats.neutralCompleted} neutral)` : ''}`}
           </span>
         </div>
 
@@ -321,6 +317,19 @@ export function Dashboard({
               </button>
             )}
           </div>
+          <div style={{ padding: '0.45rem 1rem 0', fontSize: '0.72rem' }} className="subtle-text">
+            {language === 'vi'
+              ? `Lịch sử ván lưu cục bộ (IndexedDB) · Sao lưu thủ công (/api/sync): ${
+                  backupMeta
+                    ? `Rev ${backupMeta.revision} · ${backupMeta.count} ván`
+                    : 'Chưa sao lưu'
+                } (khác với đồng bộ tiến độ tự động).`
+              : `Games stored locally (IndexedDB) · Manual backup (/api/sync): ${
+                  backupMeta
+                    ? `Rev ${backupMeta.revision} · ${backupMeta.count} games`
+                    : 'Not backed up yet'
+                } (separate from auto progress sync).`}
+          </div>
           {recent.length === 0 ? (
             <div className="panel-body">
               <p className="muted-text">{t(language, 'noGamesYet')}</p>
@@ -330,13 +339,13 @@ export function Dashboard({
               {recent.map((entry) => {
                 const pos = buildPosition(entry)
                 const outcome = gameOutcome(entry, pos)
-                const cls = classifyGameForUser(entry)
+                const cls = classifyPersonalGameResult(entry)
                 const badgeClass =
                   cls === 'win'
                     ? 'badge-win'
                     : cls === 'loss'
                     ? 'badge-loss'
-                    : cls === 'draw'
+                    : cls === 'draw' || cls === 'neutral'
                     ? 'badge-draw'
                     : 'badge-active'
                 const badgeText = outcome

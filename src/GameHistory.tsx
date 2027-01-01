@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
-import { buildPosition, exportGamePgn, gameOutcome, importGamePgn } from './chess'
-import type { GameRecord } from './chess'
+import { buildPosition, classifyPersonalGameResult, exportGamePgn, gameOutcome, importGamePgn } from './chess'
+import type { Color, GameRecord } from './chess'
+import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconReview, IconSearch, IconTrash } from './Icons'
 import { detectOpening } from './openings'
@@ -8,7 +9,7 @@ import type { Language } from './settings'
 
 const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-type ResultFilter = 'all' | 'win' | 'draw' | 'loss' | 'active' | 'fav'
+type ResultFilter = 'all' | 'win' | 'draw' | 'loss' | 'neutral' | 'active' | 'fav'
 type ModeFilter = 'all' | 'bot' | 'local'
 
 interface GameHistoryProps {
@@ -19,14 +20,6 @@ interface GameHistoryProps {
   onDeleteGame: (id: string) => void
   onImportGame: (game: GameRecord) => void
   onUpdateGameMeta: (game: GameRecord) => void
-}
-
-function classify(entry: GameRecord): 'win' | 'draw' | 'loss' | 'active' {
-  const outcome = gameOutcome(entry, buildPosition(entry))
-  if (!outcome) return 'active'
-  if (outcome.winner === null) return 'draw'
-  const userColor = entry.mode === 'bot' ? entry.playerColor ?? 'w' : 'w'
-  return outcome.winner === userColor ? 'win' : 'loss'
 }
 
 export function GameHistory({
@@ -45,11 +38,13 @@ export function GameHistory({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showImport, setShowImport] = useState(false)
   const [pgnText, setPgnText] = useState('')
+  const [importColor, setImportColor] = useState<'' | Color>('')
   const [importMsg, setImportMsg] = useState('')
   const [importErr, setImportErr] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftTags, setDraftTags] = useState('')
   const [draftNotes, setDraftNotes] = useState('')
+  const backupMeta = useMemo(() => loadLastGameBackupMeta(), [])
 
   const openingMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -67,7 +62,7 @@ export function GameHistory({
       if (modeFilter === 'bot' && entry.mode !== 'bot') return false
       if (modeFilter === 'local' && entry.mode === 'bot') return false
       if (resultFilter === 'fav' && !entry.favorite) return false
-      const cls = classify(entry)
+      const cls = classifyPersonalGameResult(entry)
       if (resultFilter !== 'all' && resultFilter !== 'fav' && cls !== resultFilter) return false
       if (!normalized) return true
       const outcome = gameOutcome(entry, buildPosition(entry))
@@ -101,9 +96,10 @@ export function GameHistory({
 
   function handleImport() {
     try {
-      const record = importGamePgn(pgnText, language)
+      const record = importGamePgn(pgnText, language, importColor || undefined)
       onImportGame(record)
       setPgnText('')
+      setImportColor('')
       setImportErr('')
       setImportMsg(t(language, 'importPgnSuccess'))
       setShowImport(false)
@@ -125,6 +121,19 @@ export function GameHistory({
         <div className="page-title-group">
           <h1 className="page-title">{t(language, 'historyTitle')}</h1>
           <p className="page-subtitle">{t(language, 'historySubtitle')}</p>
+          <p className="subtle-text" style={{ fontSize: '0.72rem', margin: '0.2rem 0 0' }}>
+            {language === 'vi'
+              ? `Lịch sử ván lưu cục bộ (IndexedDB) · Sao lưu đám mây thủ công (/api/sync): ${
+                  backupMeta
+                    ? `Rev ${backupMeta.revision} · ${backupMeta.count} ván · ${formatDate.format(new Date(backupMeta.at))}`
+                    : 'Chưa sao lưu'
+                } (tách biệt với đồng bộ tiến độ/SRS/Sổ tay tự động).`
+              : `Games stored locally (IndexedDB) · Manual cloud backup (/api/sync): ${
+                  backupMeta
+                    ? `Rev ${backupMeta.revision} · ${backupMeta.count} games · ${formatDate.format(new Date(backupMeta.at))}`
+                    : 'Not backed up yet'
+                } (separate from automatic progress/SRS/notes sync).`}
+          </p>
         </div>
         <div className="header-actions">
           <span className="subtle-text mono">
@@ -147,6 +156,22 @@ export function GameHistory({
               value={pgnText}
               onChange={(e) => setPgnText(e.target.value)}
             />
+            <label className="field" style={{ maxWidth: '24rem' }}>
+              {language === 'vi' ? 'Màu của bạn (tùy chọn)' : 'Your side (optional)'}
+              <select
+                className="select"
+                value={importColor}
+                onChange={(e) => setImportColor(e.target.value as '' | Color)}
+              >
+                <option value="">
+                  {language === 'vi'
+                    ? 'Trung lập / Phân tích (không tính tỷ lệ thắng cá nhân)'
+                    : 'Neutral / Analysis (excluded from personal win rate)'}
+                </option>
+                <option value="w">{language === 'vi' ? 'Trắng' : 'White'}</option>
+                <option value="b">{language === 'vi' ? 'Đen' : 'Black'}</option>
+              </select>
+            </label>
             {importErr && <p className="status-alert">{importErr}</p>}
             <div className="header-actions">
               <button type="button" className="btn btn-primary btn-sm" disabled={!pgnText.trim()} onClick={handleImport}>
@@ -179,6 +204,7 @@ export function GameHistory({
               ['win', 'filterWin'],
               ['draw', 'filterDraw'],
               ['loss', 'filterLoss'],
+              ['neutral', null],
               ['active', 'filterActive'],
               ['fav', 'favoriteLabel'],
             ] as const
@@ -190,7 +216,7 @@ export function GameHistory({
               aria-pressed={resultFilter === val}
               onClick={() => setResultFilter(val)}
             >
-              {t(language, key)}
+              {key ? t(language, key) : language === 'vi' ? 'Trung lập' : 'Neutral'}
             </button>
           ))}
         </div>
@@ -218,9 +244,15 @@ export function GameHistory({
           <div className="game-row-list">
             {filtered.map((entry) => {
               const outcome = gameOutcome(entry, buildPosition(entry))
-              const cls = classify(entry)
+              const cls = classifyPersonalGameResult(entry)
               const badgeClass =
-                cls === 'win' ? 'badge-win' : cls === 'loss' ? 'badge-loss' : cls === 'draw' ? 'badge-draw' : 'badge-active'
+                cls === 'win'
+                  ? 'badge-win'
+                  : cls === 'loss'
+                    ? 'badge-loss'
+                    : cls === 'draw' || cls === 'neutral'
+                      ? 'badge-draw'
+                      : 'badge-active'
               const badgeText = outcome
                 ? outcome.winner === 'w'
                   ? t(language, 'whiteWins')

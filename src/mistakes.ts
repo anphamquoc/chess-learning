@@ -69,7 +69,25 @@ export function sanitizeMistakes(storage: Storage = appStorage): number {
           continue
         }
         const chess = new Chess(parsed.fen)
-        if (!chess.move(mv)) keysToRemove.push(key)
+        if (!chess.move(mv)) {
+          keysToRemove.push(key)
+          continue
+        }
+        // Repair false-positive review mistakes (e.g., played the best move or delivered checkmate).
+        if (parsed.source === 'review' && parsed.playedMove) {
+          if (parsed.playedMove === parsed.bestMove) {
+            keysToRemove.push(key)
+            continue
+          }
+          const playedMv = fromUci(parsed.playedMove)
+          if (playedMv) {
+            const afterPlayed = new Chess(parsed.fen)
+            if (afterPlayed.move(playedMv) && afterPlayed.isCheckmate()) {
+              keysToRemove.push(key)
+              continue
+            }
+          }
+        }
       } catch {
         keysToRemove.push(key)
       }

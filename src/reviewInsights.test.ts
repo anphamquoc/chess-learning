@@ -8,20 +8,85 @@ import {
   computePhaseAccuracy,
   estimateGameElo,
   estimatePerformanceRating,
+  evaluateReviewedMove,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
   formatEngineScore,
   formatUciPvToSan,
+  whiteCpFromScore,
 } from './reviewInsights'
 
 describe('review insights', () => {
-  it('classifies moves by loss and book status', () => {
-    expect(classifyReviewedMove({ lossCp: 200, isBook: true })).toBe('book')
+  it('classifies moves by loss and book status without masking blunders as book', () => {
+    expect(classifyReviewedMove({ lossCp: 10, isBook: true })).toBe('book')
+    expect(classifyReviewedMove({ lossCp: 200, isBook: true })).toBe('mistake')
+    expect(classifyReviewedMove({ lossCp: 935, isBook: true })).toBe('blunder')
     expect(classifyReviewedMove({ lossCp: 0, playedUci: 'e2e4', bestUci: 'e2e4' })).toBe('best')
+    expect(classifyReviewedMove({ lossCp: 0, isCheckmate: true, isBook: true })).toBe('best')
     expect(classifyReviewedMove({ lossCp: 40 })).toBe('good')
     expect(classifyReviewedMove({ lossCp: 80 })).toBe('inaccuracy')
     expect(classifyReviewedMove({ lossCp: 150 })).toBe('mistake')
     expect(classifyReviewedMove({ lossCp: 320 })).toBe('blunder')
+  })
+
+  it('evaluates Fool’s Mate (1. f3 e5 2. g4 Qh4#) canonically with zero loss for Qh4# and blunder for g4 (GJ14-01)', () => {
+    // Before 2. g4: White is slightly worse, after 2. g4 Black has mate in 1 (-M1 / +M1 from Black POV)
+    const beforeG4Fen = 'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2'
+    const g4Eval = evaluateReviewedMove({
+      fenBefore: beforeG4Fen,
+      playedUci: 'g2g4',
+      before: { bestMove: 'e2e3', score: { kind: 'cp', value: -65 }, depth: 8, engine: 'test' },
+      after: { bestMove: 'd8h4', score: { kind: 'mate', value: 1 }, depth: 8, engine: 'test' },
+      isBook: true,
+    })
+    expect(g4Eval.lossCp).toBe(935)
+    expect(g4Eval.cls).toBe('blunder')
+    expect(g4Eval.isBookEffective).toBe(false)
+    expect(g4Eval.shouldAddMistake).toBe(true)
+
+    // Before 2...Qh4#: Black has M1 (+1), after 2...Qh4# White is checkmated (mate 0 or missing score)
+    const beforeMateFen = 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2'
+    const mateWithZero = evaluateReviewedMove({
+      fenBefore: beforeMateFen,
+      playedUci: 'd8h4',
+      before: { bestMove: 'd8h4', score: { kind: 'mate', value: 1 }, depth: 8, engine: 'test' },
+      after: { bestMove: null, score: { kind: 'mate', value: 0 }, depth: 0, engine: 'test' },
+      isBook: true,
+    })
+    expect(mateWithZero.isCheckmate).toBe(true)
+    expect(mateWithZero.lossCp).toBe(0)
+    expect(mateWithZero.cls).toBe('best')
+    expect(mateWithZero.shouldAddMistake).toBe(false)
+
+    const mateWithMissingScore = evaluateReviewedMove({
+      fenBefore: beforeMateFen,
+      playedUci: 'd8h4',
+      before: { bestMove: 'd8h4', score: { kind: 'mate', value: 1 }, depth: 8, engine: 'test' },
+      after: { bestMove: null, score: undefined, depth: 0, engine: 'test' },
+      isBook: true,
+    })
+    expect(mateWithMissingScore.lossCp).toBe(0)
+    expect(mateWithMissingScore.cls).toBe('best')
+    expect(mateWithMissingScore.shouldAddMistake).toBe(false)
+
+    // White mate-in-1 (Scholar/back-rank) check & terminal stalemate
+    const whiteMateFen = '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1'
+    const whiteMate = evaluateReviewedMove({
+      fenBefore: whiteMateFen,
+      playedUci: 'a1a8',
+      before: { bestMove: 'a1a8', score: { kind: 'mate', value: 1 }, depth: 8, engine: 'test' },
+      after: { bestMove: null, score: { kind: 'mate', value: 0 }, depth: 0, engine: 'test' },
+    })
+    expect(whiteMate.isCheckmate).toBe(true)
+    expect(whiteMate.lossCp).toBe(0)
+    expect(whiteMate.cls).toBe('best')
+    expect(whiteMate.shouldAddMistake).toBe(false)
+
+    // Mate-to-mate (winning mate to slower winning mate) is 0 loss
+    expect(computeMoveLossCp({ kind: 'mate', value: 1 }, { kind: 'mate', value: -3 })).toBe(0)
+    // Mate 0 from side-to-move POV means the side to move is checkmated
+    expect(whiteCpFromScore({ kind: 'mate', value: 0 }, 'w')).toBe(-1000)
+    expect(whiteCpFromScore({ kind: 'mate', value: 0 }, 'b')).toBe(1000)
   })
 
   it('never assigns middlegame or endgame accuracy to a 2-ply opening game (BUG-002)', () => {

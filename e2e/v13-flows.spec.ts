@@ -26,8 +26,10 @@ test('History PGN import preserves Result, players, Event, and marks finished ga
   await expect(page.getByText('Trắng thắng')).toBeVisible()
   await expect(page.getByText('theo kết quả PGN')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Thắng' }).click()
+  await page.getByRole('button', { name: 'Trung lập' }).click()
   await expect(page.getByText('1/1')).toBeVisible()
+  await page.getByRole('button', { name: 'Thắng' }).click()
+  await expect(page.getByText('0/1')).toBeVisible()
   await page.getByRole('button', { name: 'Đang chơi' }).click()
   await expect(page.getByText('0/1')).toBeVisible()
 

@@ -42,8 +42,10 @@ export function classifyReviewedMove(params: {
   isBook?: boolean
   playedUci?: string
   bestUci?: string | null
+  isCheckmate?: boolean
 }): MoveClass {
-  if (params.isBook) return 'book'
+  if (params.isCheckmate) return 'best'
+  if (params.isBook && params.lossCp <= 50) return 'book'
   if (params.lossCp <= 15) {
     if (params.playedUci && params.bestUci && params.playedUci === params.bestUci) return 'best'
     return 'best'
@@ -52,6 +54,48 @@ export function classifyReviewedMove(params: {
   if (params.lossCp <= 100) return 'inaccuracy'
   if (params.lossCp <= 250) return 'mistake'
   return 'blunder'
+}
+
+/**
+ * Converts a side-to-move engine score into White's centipawn perspective.
+ * `mate 0` means the side to move is already checkmated, so White is -1000 when `turn === 'w'`
+ * and +1000 when `turn === 'b'`.
+ */
+export function whiteCpFromScore(score: EngineScore | undefined, turn: 'w' | 'b'): number | null {
+  if (!score) return null
+  if (score.kind === 'mate') {
+    if (score.value === 0) return turn === 'w' ? -1000 : 1000
+    const whiteMate = turn === 'w' ? score.value : -score.value
+    return whiteMate > 0 ? 1000 : -1000
+  }
+  return turn === 'w' ? score.value : -score.value
+}
+
+/**
+ * Normalizes engine scores for terminal positions (checkmate, stalemate, draw)
+ * so UI, accuracy, and SRS classification never depend on missing engine lines.
+ */
+export function canonicalizeTerminalScore(
+  score: EngineScore | undefined,
+  fen?: string,
+): EngineScore | undefined {
+  if (fen) {
+    try {
+      const chess = new Chess(fen)
+      if (chess.isCheckmate()) return { kind: 'mate', value: 0 }
+      if (
+        chess.isStalemate() ||
+        chess.isInsufficientMaterial() ||
+        chess.isThreefoldRepetition() ||
+        chess.isDraw()
+      ) {
+        return { kind: 'cp', value: 0 }
+      }
+    } catch {
+      // Ignore invalid FEN and fall back to engine score.
+    }
+  }
+  return score
 }
 
 /**
@@ -69,13 +113,89 @@ export function formatEngineScore(score: EngineScore | undefined, turn: 'w' | 'b
 /**
  * Internal centipawn-equivalent conversion for loss calculation.
  * Mate scores are clamped to ±1000cp so mate transitions never produce NaN or null.
+ * `mate 0` means the side to move is checkmated (-1000).
  */
 export function scoreToCpEquivalent(score: EngineScore | undefined): number | null {
   if (!score) return null
   if (score.kind === 'mate') {
-    return score.value >= 0 ? 1000 : -1000
+    return score.value > 0 ? 1000 : -1000
   }
   return Math.max(-1000, Math.min(1000, score.value))
+}
+
+export interface EvaluatedReviewedMove {
+  lossCp: number | null
+  cls: MoveClass | null
+  isBookEffective: boolean
+  isCheckmate: boolean
+  shouldAddMistake: boolean
+}
+
+/**
+ * Canonical evaluation of a played move used consistently across Review UI,
+ * accuracy summaries, annotated PGN export, and SRS mistake generation.
+ */
+export function evaluateReviewedMove(params: {
+  fenBefore: string
+  playedUci?: string
+  before?: EngineResult
+  after?: EngineResult | null
+  isBook?: boolean
+}): EvaluatedReviewedMove {
+  const { fenBefore, playedUci, before, after, isBook } = params
+  let fenAfter: string | undefined
+  let isCheckmate = false
+  if (playedUci) {
+    try {
+      const chess = new Chess(fenBefore)
+      const mv = fromUci(playedUci)
+      if (mv && chess.move(mv)) {
+        fenAfter = chess.fen()
+        isCheckmate = chess.isCheckmate()
+      }
+    } catch {
+      // Fall back to engine scores if FEN/move cannot be parsed.
+    }
+  }
+
+  const afterScore = canonicalizeTerminalScore(after?.score, fenAfter)
+  let lossCp: number | null
+  if (isCheckmate) {
+    lossCp = 0
+  } else if (playedUci && before?.bestMove && playedUci === before.bestMove) {
+    lossCp = 0
+  } else {
+    lossCp = computeMoveLossCp(before?.score, afterScore)
+  }
+
+  const cls =
+    lossCp !== null
+      ? classifyReviewedMove({
+          lossCp,
+          isBook,
+          playedUci,
+          bestUci: before?.bestMove,
+          isCheckmate,
+        })
+      : null
+
+  const shouldAddMistake = Boolean(
+    cls &&
+      (cls === 'mistake' || cls === 'blunder') &&
+      lossCp !== null &&
+      lossCp >= 100 &&
+      before?.bestMove &&
+      playedUci !== before.bestMove &&
+      !isCheckmate,
+  )
+
+  return {
+    lossCp,
+    cls,
+    isBookEffective: cls === 'book',
+    isCheckmate,
+    shouldAddMistake,
+  }
 }
 
 /**
@@ -242,9 +362,15 @@ export function exportAnnotatedReviewPgn(
     const applied = chess.move(move)
     if (!applied) break
     const rec = records[i]
-    const loss = computeMoveLossCp(rec?.before.score, rec?.after?.score)
-    if (loss !== null && loss >= 51) {
-      const cls = classifyReviewedMove({ lossCp: loss })
+    const ev = evaluateReviewedMove({
+      fenBefore: beforeFen,
+      playedUci: `${move.from}${move.to}${move.promotion ?? ''}`,
+      before: rec?.before,
+      after: rec?.after,
+    })
+    if (ev.lossCp !== null && ev.cls && ev.lossCp >= 51) {
+      const cls = ev.cls
+      const loss = ev.lossCp
       let bestSan = rec?.before.bestMove ?? ''
       if (bestSan) {
         try {

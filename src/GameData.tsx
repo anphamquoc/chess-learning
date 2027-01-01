@@ -5,8 +5,29 @@ import { maxBackupBytes, readBackup, validateGames } from './gameBackup'
 import { t } from './i18n'
 import { IconDownload } from './Icons'
 import { downloadOfflineEngine } from './pwa'
+import { appStorage } from './remoteStorage'
 import type { Language } from './settings'
 import { loadGames, mergeSavedGames } from './storage'
+
+export const LAST_GAME_BACKUP_KEY = 'gambit-last-game-backup:v1'
+
+export function loadLastGameBackupMeta(): { revision: number; count: number; at: string } | null {
+  try {
+    const raw = appStorage.getItem(LAST_GAME_BACKUP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { revision?: unknown; count?: unknown; at?: unknown }
+    if (
+      typeof parsed?.revision === 'number' &&
+      typeof parsed?.count === 'number' &&
+      typeof parsed?.at === 'string'
+    ) {
+      return { revision: parsed.revision, count: parsed.count, at: parsed.at }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
 
 type Snapshot = { revision: number; games: GameRecord[]; deleted: boolean }
 
@@ -132,8 +153,21 @@ export function GameData({
       }
       setSnapshot(received)
       setConfirmDelete(false)
-      if (method === 'DELETE') return 'Cloud backup deleted.'
-      if (method === 'PUT') return `Cloud backup updated (${received.games.length} games). ${await merge(received.games)}`
+      if (method === 'DELETE') {
+        appStorage.removeItem(LAST_GAME_BACKUP_KEY)
+        return 'Cloud backup deleted.'
+      }
+      if (method === 'PUT') {
+        appStorage.setItem(
+          LAST_GAME_BACKUP_KEY,
+          JSON.stringify({
+            revision: received.revision,
+            count: received.games.length,
+            at: new Date().toISOString(),
+          }),
+        )
+        return `Cloud backup updated (${received.games.length} games). ${await merge(received.games)}`
+      }
       return `Revision ${received.revision}: ${received.games.length} games.`
     })
   }

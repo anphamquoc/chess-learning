@@ -197,6 +197,28 @@ export function gameOutcome(record: GameRecord, position = buildPosition(record)
   return null
 }
 
+/**
+ * Returns the user's side for personal win/loss/draw statistics, or `null` for
+ * neutral games (local 2-player, EvE, or imported PGN without an assigned player color).
+ */
+export function getPersonalPlayerColor(record: GameRecord): Color | null {
+  if (record.playerColor === 'w' || record.playerColor === 'b') return record.playerColor
+  if (record.mode === 'bot' && record.playVariant !== 'eve') return 'w'
+  return null
+}
+
+export function classifyPersonalGameResult(
+  record: GameRecord,
+  position = buildPosition(record),
+): 'win' | 'loss' | 'draw' | 'neutral' | 'active' {
+  const outcome = gameOutcome(record, position)
+  if (!outcome) return 'active'
+  const playerColor = getPersonalPlayerColor(record)
+  if (!playerColor) return 'neutral'
+  if (outcome.winner === null) return 'draw'
+  return outcome.winner === playerColor ? 'win' : 'loss'
+}
+
 export function undoMoves(record: GameRecord, count = 1): GameRecord {
   const removeCount = Math.max(0, Math.min(count, record.moves.length))
   if (
@@ -343,7 +365,7 @@ function localizePgnError(error: unknown, lang: 'vi' | 'en'): string {
     : 'Could not parse PGN. Please check the [Header] tags and move list.'
 }
 
-export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en'): GameRecord {
+export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en', playerColor?: Color): GameRecord {
   const trimmed = pgnText.trim()
   if (!trimmed) throw new Error(lang === 'vi' ? 'Nội dung PGN trống.' : 'PGN is empty.')
 
@@ -424,6 +446,7 @@ export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en'): GameRe
     ...(Object.keys(pgnHeaders).length > 0 && { pgnHeaders }),
     imported: true,
     mode: 'local',
+    ...(playerColor && { playerColor }),
     ...(eventTag && { tags: [eventTag] }),
   }
 }

@@ -1,6 +1,7 @@
 import { engineVersion } from './engine'
 import type { EngineResult } from './engine'
 import { appStorage } from './remoteStorage'
+import { computeMoveLossCp } from './reviewInsights'
 
 const prefix = 'gambit-review:v1:'
 const windowDays = 30
@@ -47,9 +48,7 @@ export function rememberReview(
   now = Date.now(),
 ) {
   const previous = readSample(reviewKey(gameId, ply))
-  const before = review.before.score
-  const after = review.after?.score
-  const loss = before?.kind === 'cp' && after?.kind === 'cp' ? Math.max(0, before.value + after.value) : null
+  const loss = computeMoveLossCp(review.before.score, review.after?.score)
   const value: Sample = {
     ...(previous?.signature === signature && previous),
     signature,

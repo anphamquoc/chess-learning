@@ -174,7 +174,7 @@ export function Training({
   const [rating, setRating] = useState<number>(() => loadPuzzleRating())
   const [ratingDelta, setRatingDelta] = useState<number | null>(null)
   const [seenIds, setSeenIds] = useState<Set<string>>(() => new Set())
-  const [active, setActive] = useState<PackPuzzle | null>(() => builtinPackPuzzles()[0] ?? null)
+  const [active, setActive] = useState<PackPuzzle | null>(null)
   const activeRef = useRef<PackPuzzle | null>(active)
   activeRef.current = active
   const [step, setStep] = useState(0)
@@ -273,71 +273,10 @@ export function Training({
     }
   }, [])
 
-  // Load offline pack + IndexedDB custom/catalog/personal puzzles
+  // Load offline pack + IndexedDB custom/catalog/personal puzzles (selection waits for hydration)
   useEffect(() => {
-    let mounted = true
-    void reloadPool().then((loaded) => {
-      if (!mounted || userInteractedRef.current) return
-      let restored: PackPuzzle | undefined
-      try {
-        const lastId = appStorage.getItem('gambit-active-puzzle:v1')
-        if (lastId) restored = loaded.find((p) => p.id === lastId)
-      } catch {
-        // Ignore.
-      }
-      const currentSets = deriveLearnerSetsFromProgress()
-      const crossModeSeen = new Set<string>(currentSets.attempted)
-      const crossModeFailed = new Set<string>(currentSets.failed)
-      for (const m of loadMistakes()) {
-        if (m.puzzleId) {
-          crossModeSeen.add(m.puzzleId)
-          crossModeFailed.add(m.puzzleId)
-        }
-      }
-      for (const run of loadChallengeHistory()) {
-        for (const pid of run.failedPuzzleIds) {
-          crossModeSeen.add(pid)
-          crossModeFailed.add(pid)
-        }
-      }
-      const activeFilters = initialTheme ? { ...loadTrainingFilters(), themeIds: [initialTheme] } : loadTrainingFilters()
-      const nextList = filterPuzzles(loaded, activeFilters, {
-        favorites: currentSets.favorites,
-        solved: currentSets.solved,
-        failed: crossModeFailed,
-        attempted: crossModeSeen,
-        srsSeenIds: crossModeSeen,
-      })
-      const picked =
-        restored && nextList.some((p) => p.id === restored.id)
-          ? restored
-          : pickNextFromFiltered(
-              nextList,
-              loadPuzzleRating(),
-              activeFilters.rating,
-              new Set(),
-              crossModeSeen,
-              undefined,
-              activeFilters.status,
-            )
-      if (picked) {
-        setActive(picked)
-        setStep(0)
-        setReplayStep(null)
-        setSolved(false)
-        setTerminalOutcome(null)
-        setWrongMoves(0)
-        setStatus('')
-        attemptIdRef.current = createAttemptId()
-        attemptStartRef.current = Date.now()
-        movesUciRef.current = []
-        finalizedRef.current = false
-      }
-    })
-    return () => {
-      mounted = false
-    }
-  }, [initialTheme, reloadPool])
+    void reloadPool()
+  }, [reloadPool])
 
   useEffect(() => {
     if (!active) return
@@ -409,15 +348,26 @@ export function Training({
     if (isInitializing || mode !== 'rated' || userInteractedRef.current || solved) return
     const activeValid = active ? matchingPool.some((p) => p.id === active.id) : false
     if (activeValid) return
-    const picked = pickNextFromFiltered(
-      matchingPool,
-      rating,
-      filters.rating,
-      new Set(),
-      effectiveAttemptedIds,
-      filters.status === 'unseen' ? undefined : dueSrsPuzzleIds,
-      filters.status,
-    )
+    let restored: PackPuzzle | undefined
+    if (!active) {
+      try {
+        const lastId = appStorage.getItem('gambit-active-puzzle:v1')
+        if (lastId) restored = matchingPool.find((p) => p.id === lastId)
+      } catch {
+        // Ignore.
+      }
+    }
+    const picked =
+      restored ??
+      pickNextFromFiltered(
+        matchingPool,
+        rating,
+        filters.rating,
+        new Set(),
+        effectiveAttemptedIds,
+        filters.status === 'unseen' ? undefined : dueSrsPuzzleIds,
+        filters.status,
+      )
     if (picked?.id !== active?.id) {
       setActive(picked)
       setStep(0)
@@ -778,7 +728,8 @@ export function Training({
   }
 
   function handleMove(mv: MoveInput) {
-    if (!active || solved || replayStep !== null) return
+    if (isInitializing || !active || solved || replayStep !== null) return
+    if (mode === 'rated' && !userInteractedRef.current && !matchingPool.some((p) => p.id === active.id)) return
     userInteractedRef.current = true
     const uci = mv.from + mv.to + (mv.promotion ?? '')
     movesUciRef.current = [...movesUciRef.current, uci]
@@ -1399,7 +1350,17 @@ export function Training({
           {/* Board-First Layout */}
           <div className="play-layout">
             <div className="board-column">
-              {active ? (
+              {isInitializing ? (
+                <div className="panel" role="status" aria-live="polite">
+                  <div className="panel-body">
+                    <p className="muted-text">
+                      {lang === 'vi'
+                        ? 'Đang tải kho câu đố và tiến độ…'
+                        : 'Loading puzzle catalog & progress…'}
+                    </p>
+                  </div>
+                </div>
+              ) : active ? (
                 <Board
                   key={`${active.id}-${effectiveStep}`}
                   position={currentPos}
@@ -1409,7 +1370,7 @@ export function Training({
                   autoQueen={settings.autoQueen}
                   showCoordinates={settings.showCoordinates}
                   language={lang}
-                  interactive={!isInitializing && !solved && replayStep === null}
+                  interactive={!solved && replayStep === null}
                   onMove={handleMove}
                 />
               ) : (
@@ -1433,7 +1394,7 @@ export function Training({
               )}
             </div>
 
-            {active && localizedCopy && (
+            {!isInitializing && active && localizedCopy && (
               <section className="panel">
                 <div className="panel-head">
                   <h2>{localizedCopy.title}</h2>

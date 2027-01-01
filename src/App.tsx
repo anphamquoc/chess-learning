@@ -746,7 +746,14 @@ export function App() {
               {lang === 'vi' ? 'EN' : 'VI'}
             </button>
           </div>
-          <div className="sidebar-sync-row" title={syncLabel}>
+          <div
+            className="sidebar-sync-row"
+            title={
+              lang === 'vi'
+                ? `${syncLabel} — Tự động đồng bộ tiến độ, câu đố, SRS & Sổ tay. Lịch sử ván lưu cục bộ (IndexedDB), sao lưu thủ công ở Cài đặt.`
+                : `${syncLabel} — Auto-syncs progress, puzzles, SRS & notes. Games stay local (IndexedDB) with manual cloud backup in Settings.`
+            }
+          >
             <span className="sidebar-sync-dot" data-state={syncDotState} aria-hidden="true" />
             <span className="sidebar-footer-text sidebar-sync-label">{syncLabel}</span>
             {authUser && syncState === 'error' && (

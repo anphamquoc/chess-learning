@@ -29,29 +29,20 @@ import {
   MIN_PERFORMANCE_SAMPLE,
   REVIEW_METHOD_VERSION,
   classifyGamePhase,
-  classifyReviewedMove,
-  computeMoveLossCp,
   computePhaseAccuracy,
   estimatePerformanceRating,
+  evaluateReviewedMove,
   explainReviewedMove,
   exportAnnotatedReviewPgn,
   formatEngineScore,
   formatUciPvToSan,
   moveClassMeta,
+  whiteCpFromScore,
 } from './reviewInsights'
 import type { GamePhase, MoveClass } from './reviewInsights'
 import { loadReview, rememberReview, rememberReviewRetry } from './reviewStats'
 import type { SavedReview } from './reviewStats'
 import type { AppSettings } from './settings'
-
-function whiteCp(score: EngineResult['score'] | undefined, turn: Color): number | null {
-  if (!score) return null
-  if (score.kind === 'mate') {
-    const whiteMate = turn === 'w' ? score.value : -score.value
-    return whiteMate >= 0 ? 1000 : -1000
-  }
-  return turn === 'w' ? score.value : -score.value
-}
 
 function whiteWinPct(cp: number | null): number {
   if (cp === null) return 50
@@ -61,10 +52,6 @@ function whiteWinPct(cp: number | null): number {
 
 function accuracyFromAcpl(acpl: number): number {
   return Math.max(0, Math.min(100, Math.round(100 * Math.exp(-0.004 * acpl))))
-}
-
-function lossForRecord(record: SavedReview | undefined): number | null {
-  return computeMoveLossCp(record?.before.score, record?.after?.score)
 }
 
 export function Review({
@@ -153,8 +140,19 @@ export function Review({
   const record = allRecords[ply]
   const beforeScore = record?.before.score
   const afterScore = record?.after?.score
-  const loss = lossForRecord(record)
-  const currentWhiteCp = whiteCp(activeResult?.score, activeTurn)
+  const currentEval = useMemo(
+    () =>
+      evaluateReviewedMove({
+        fenBefore: position.fen(),
+        playedUci: played ? toUci(played) : undefined,
+        before: record?.before,
+        after: record?.after,
+        isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
+      }),
+    [played, ply, position, record?.after, record?.before, reviewOpening],
+  )
+  const loss = currentEval.lossCp
+  const currentWhiteCp = whiteCpFromScore(activeResult?.score, activeTurn)
   const barPct = whiteWinPct(currentWhiteCp)
 
   const summary = useMemo(() => {
@@ -171,18 +169,22 @@ export function Review({
     const keyMoments: Array<{ ply: number; san: string; cls: MoveClass }> = []
     const counts: Partial<Record<MoveClass, number>> = {}
     for (let i = 0; i < game.moves.length; i += 1) {
-      const l = lossForRecord(allRecords[i])
-      if (l === null) continue
+      const rec = allRecords[i]
+      if (!rec) continue
       const posBefore = buildPosition(game, i)
       const fenBefore = posBefore.fen()
       const isBook = Boolean(reviewOpening && i < reviewOpening.moves.length)
       const isForced = posBefore.moves().length <= 1
-      const cls = classifyReviewedMove({
-        lossCp: l,
-        isBook,
+      const ev = evaluateReviewedMove({
+        fenBefore,
         playedUci: game.moves[i] ? toUci(game.moves[i]) : undefined,
-        bestUci: allRecords[i]?.before.bestMove,
+        before: rec.before,
+        after: rec.after,
+        isBook,
       })
+      if (ev.lossCp === null || !ev.cls) continue
+      const l = ev.lossCp
+      const cls = ev.cls
       counts[cls] = (counts[cls] ?? 0) + 1
       allLosses.push({ ply: i, lossCp: l, fenBefore })
       phasePlies[classifyGamePhase(i, fenBefore)].push(i)
@@ -192,14 +194,14 @@ export function Review({
       if (i % 2 === 0) {
         wLoss += l
         wCount += 1
-        if (!isBook && !isForced) {
+        if (!ev.isBookEffective && !isForced) {
           wNonBookLoss += l
           wNonBookCount += 1
         }
       } else {
         bLoss += l
         bCount += 1
-        if (!isBook && !isForced) {
+        if (!ev.isBookEffective && !isForced) {
           bNonBookLoss += l
           bNonBookCount += 1
         }
@@ -229,7 +231,7 @@ export function Review({
     for (let i = 0; i < game.moves.length; i += 1) {
       const rec = allRecords[i]
       if (!rec) continue
-      const cp = whiteCp(rec.before.score, i % 2 === 0 ? 'w' : 'b')
+      const cp = whiteCpFromScore(rec.before.score, i % 2 === 0 ? 'w' : 'b')
       if (cp !== null) pts.push({ ply: i, cp })
     }
     return pts
@@ -299,19 +301,25 @@ export function Review({
       const after = played ? await worker.search({ fen, moves: [...moves, toUci(played)], depth }) : null
       if (request === generation.current) {
         if (!rememberReview(game.id, ply, signature, { before, after })) setError(t(lang, 'saveError'))
-        const cpLoss = lossForRecord({ before, after })
+        const ev = evaluateReviewedMove({
+          fenBefore: position.fen(),
+          playedUci: played ? toUci(played) : undefined,
+          before,
+          after,
+          isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
+        })
         const moveColor: Color = ply % 2 === 0 ? 'w' : 'b'
         const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
-        if (isUserSide && cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+        if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
             fen: position.fen(),
             bestMove: before.bestMove,
             playedMove: played ? toUci(played) : undefined,
-            lossCp: cpLoss,
+            lossCp: ev.lossCp,
             source: 'review',
             sourceGameId: game.id,
             sourcePly: ply,
-            label: `${notation[ply] ?? ''} (${classifyReviewedMove({ lossCp: cpLoss })})`,
+            label: `${notation[ply] ?? ''} (${ev.cls})`,
           })
         }
         setResults((previous) => ({ ...previous, [ply]: { before, after } }))
@@ -368,19 +376,25 @@ export function Review({
         const after = evals[i + 1]
         const pos = buildPosition(game, i)
         rememberReview(game.id, i, `${pos.fen()} ${uciMoves[i]}`, { before, after })
-        const cpLoss = lossForRecord({ before, after })
+        const ev = evaluateReviewedMove({
+          fenBefore: pos.fen(),
+          playedUci: uciMoves[i],
+          before,
+          after,
+          isBook: Boolean(reviewOpening && i < reviewOpening.moves.length),
+        })
         const moveColor: Color = i % 2 === 0 ? 'w' : 'b'
         const isUserSide = game.mode !== 'bot' || moveColor === (game.playerColor ?? 'w')
-        if (isUserSide && cpLoss !== null && cpLoss >= 100 && before.bestMove) {
+        if (isUserSide && ev.shouldAddMistake && ev.lossCp !== null && ev.cls && before.bestMove) {
           upsertMistake({
             fen: pos.fen(),
             bestMove: before.bestMove,
             playedMove: uciMoves[i],
-            lossCp: cpLoss,
+            lossCp: ev.lossCp,
             source: 'review',
             sourceGameId: game.id,
             sourcePly: i,
-            label: `${notation[i] ?? uciMoves[i]} (${classifyReviewedMove({ lossCp: cpLoss })})`,
+            label: `${notation[i] ?? uciMoves[i]} (${ev.cls})`,
           })
         }
         batch[i] = { before, after }
@@ -464,15 +478,7 @@ export function Review({
     ...(threatArrow ? [threatArrow] : []),
   ]
 
-  const currentCls: MoveClass | null =
-    mode === 'review' && loss !== null
-      ? classifyReviewedMove({
-          lossCp: loss,
-          isBook: Boolean(reviewOpening && ply < reviewOpening.moves.length),
-          playedUci: played ? toUci(played) : undefined,
-          bestUci: record?.before.bestMove,
-        })
-      : null
+  const currentCls: MoveClass | null = mode === 'review' ? currentEval.cls : null
 
   const squareBadges: Partial<Record<Square, SquareBadge>> = useMemo(() => {
     if (mode !== 'review' || !played || !currentCls) return {}
@@ -644,8 +650,17 @@ export function Review({
                   const x = (pt.ply / Math.max(1, game.moves.length - 1)) * 600
                   const clamped = Math.max(-1000, Math.min(1000, pt.cp))
                   const y = 50 - (clamped / 1000) * 44
-                  const l = lossForRecord(allRecords[pt.ply])
-                  const fill = l !== null ? moveClassMeta[classifyReviewedMove({ lossCp: l })].color : 'var(--accent)'
+                  const rec = allRecords[pt.ply]
+                  const ev = rec
+                    ? evaluateReviewedMove({
+                        fenBefore: buildPosition(game, pt.ply).fen(),
+                        playedUci: game.moves[pt.ply] ? toUci(game.moves[pt.ply]) : undefined,
+                        before: rec.before,
+                        after: rec.after,
+                        isBook: Boolean(reviewOpening && pt.ply < reviewOpening.moves.length),
+                      })
+                    : null
+                  const fill = ev?.cls ? moveClassMeta[ev.cls].color : 'var(--accent)'
                   return (
                     <circle
                       key={pt.ply}
@@ -1229,8 +1244,17 @@ export function Review({
                     <tr key={row}>
                       <th scope="row">{row + 1}.</th>
                       {[p1, p2].map((idx) => {
-                        const l = lossForRecord(allRecords[idx])
-                        const cls = l !== null ? classifyReviewedMove({ lossCp: l, isBook: Boolean(reviewOpening && idx < reviewOpening.moves.length) }) : null
+                        const rec = allRecords[idx]
+                        const cls =
+                          rec && game.moves[idx]
+                            ? evaluateReviewedMove({
+                                fenBefore: buildPosition(game, idx).fen(),
+                                playedUci: toUci(game.moves[idx]),
+                                before: rec.before,
+                                after: rec.after,
+                                isBook: Boolean(reviewOpening && idx < reviewOpening.moves.length),
+                              }).cls
+                            : null
                         return (
                           <td key={idx}>
                             {notation[idx] && (

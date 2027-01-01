@@ -64,6 +64,27 @@ describe('puzzle pack & importer', () => {
     expect(parsed[0].rating).toBe(950)
   })
 
+  it('parses Fool’s Mate Lichess fixture with Black to move, accepting Qh4# and rejecting d7d5 (GJ14-02)', () => {
+    const csv = [
+      'PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes',
+      'fools1,rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2,g2g4 d8h4,450,70,95,500,mateIn1 oneMove',
+    ].join('\n')
+    const parsed = parseLichessCsv(csv)
+    expect(parsed).toHaveLength(1)
+    const p = parsed[0]
+    const pos = new Chess(p.fen)
+    expect(pos.turn()).toBe('b')
+    expect(p.line[0]).toEqual({ from: 'd8', to: 'h4' })
+    const mateMove = pos.move(p.line[0])
+    expect(mateMove?.san).toBe('Qh4#')
+    expect(pos.isCheckmate()).toBe(true)
+
+    const wrongPos = new Chess(p.fen)
+    wrongPos.move({ from: 'd7', to: 'd5' })
+    expect(wrongPos.isCheckmate()).toBe(false)
+    expect(p.line[0].from + p.line[0].to).not.toBe('d7d5')
+  })
+
   it('quarantines invalid and duplicate rows during import', () => {
     const csv = [
       'PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes',
