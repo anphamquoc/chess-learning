@@ -264,6 +264,7 @@ export function GameHistory({
                     ? `Xem trước: ${bulkPreview.valid.length} hợp lệ · ${bulkPreview.duplicateCount} trùng · ${bulkPreview.invalid.length} lỗi (tổng ${bulkPreview.total})`
                     : `Preview: ${bulkPreview.valid.length} valid · ${bulkPreview.duplicateCount} duplicates · ${bulkPreview.invalid.length} invalid (total ${bulkPreview.total})`}
                 </strong>
+                <span>{language === 'vi' ? 'Ván trùng: cùng thế cờ ban đầu, nước đi và kết quả; nếu có đủ hai người chơi và ngày, thông tin này cùng vòng đấu cũng phải khớp.' : 'Duplicates share the starting position, moves and result; when both players and a complete date are present, these and the round must also match.'}</span>
                 {bulkPreview.invalid.length > 0 && (
                   <span className="status-alert" style={{ fontSize: '0.74rem' }}>
                     {bulkPreview.invalid.slice(0, 3).map((item) => `#${item.index}: ${item.reason}`).join(' | ')}

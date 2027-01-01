@@ -399,6 +399,14 @@ export function computeOpeningStats(games: readonly GameRecord[]): OpeningStatRo
  */
 export function canonicalPositionKey(fen: string): string {
   const parts = fen.trim().split(/\s+/)
+  if (parts.length >= 6 && parts[3] !== '-') {
+    try {
+      // chess.js emits an en passant target only when a legal capture exists.
+      return new Chess(fen).fen().split(' ').slice(0, 4).join(' ')
+    } catch {
+      // Preserve the original identity when the input is not a valid full FEN.
+    }
+  }
   return parts.length >= 4 ? parts.slice(0, 4).join(' ') : fen.trim()
 }
 

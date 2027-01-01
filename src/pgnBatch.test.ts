@@ -25,4 +25,13 @@ describe('pgnBatch (GJ-ENH-12)', () => {
     // Fingerprint ignores Event header renaming while preserving moves/result
     expect(gameFingerprint(existing[0])).toBe(gameFingerprint(importGamePgn(dupOfG1, 'vi')))
   })
+
+  it('keeps distinct identified games with identical moves and still detects reimports', () => {
+    const first = '[Event "Club"]\n[Date "2026.01.01"]\n[White "Alice"]\n[Black "Bob"]\n[Result "1-0"]\n\n1. e4 e5 1-0'
+    const second = '[Event "Club"]\n[Date "2026.01.02"]\n[White "Carol"]\n[Black "Dave"]\n[Result "1-0"]\n\n1. e4 e5 1-0'
+    const preview = previewBulkPgnImport([first, second, second].join('\n\n'), [], 'en')
+    expect(preview.valid).toHaveLength(2)
+    expect(preview.duplicateCount).toBe(1)
+    expect(previewBulkPgnImport(first, preview.valid, 'en').duplicateCount).toBe(1)
+  })
 })

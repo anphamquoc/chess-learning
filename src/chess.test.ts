@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { summarizeDashboardGames } from './dashboardStats'
 
 import {
   agreeDraw,
@@ -412,5 +413,14 @@ describe('local chess games', () => {
       { moveNumber: 1, whitePly: 0, blackPly: 1 },
       { moveNumber: 2, whitePly: 2, blackPly: 3 },
     ])
+  })
+})
+describe('dashboard game categories', () => {
+  it('separates completed practice games from neutral games and personal WDL', () => {
+    const win = importGamePgn('[Result "1-0"]\n\n1. e4 e5 1-0', 'en', 'w')
+    const neutral = importGamePgn('[Result "0-1"]\n\n1. e4 e5 0-1', 'en')
+    const practice = { ...win, isPractice: true }
+    const stats = summarizeDashboardGames([win, neutral, practice])
+    expect(stats).toMatchObject({ wins: 1, draws: 0, losses: 0, personalCompleted: 1, neutralCompleted: 1, practiceCompleted: 1, completed: 3 })
   })
 })

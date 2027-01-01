@@ -167,6 +167,7 @@ export function upsertMistake(
     if (
       input.sourceGameId &&
       input.sourcePly !== undefined &&
+      existing.sourceGameId &&
       (input.sourceGameId !== existing.sourceGameId || input.sourcePly !== existing.sourcePly) &&
       !prev.some((g) => g.gameId === input.sourceGameId && g.ply === input.sourcePly)
     ) {
@@ -182,6 +183,7 @@ export function upsertMistake(
         sourceGameId: existing.sourceGameId ?? input.sourceGameId,
         sourceGameLabel: existing.sourceGameLabel ?? input.sourceGameLabel,
         sourcePly: existing.sourcePly ?? input.sourcePly,
+        detached: existing.sourceGameId || input.sourceGameId ? false : existing.detached,
         ...(extraSourceGames ? { extraSourceGames } : {}),
         mistakeKind: input.mistakeKind ?? existing.mistakeKind,
         puzzleId: input.puzzleId ?? existing.puzzleId,
@@ -220,7 +222,18 @@ export function upsertMistake(
 }
 
 export function countMistakesForGame(gameId: string, storage: Storage = appStorage): number {
-  return loadMistakes(storage).filter((m) => m.source === 'review' && m.sourceGameId === gameId).length
+  return loadMistakes(storage).filter((m) => hasSourceGame(m, gameId)).length
+}
+
+function hasSourceGame(item: MistakeItem, gameId: string): boolean {
+  return item.source === 'review' && (item.sourceGameId === gameId || Boolean(item.extraSourceGames?.some((source) => source.gameId === gameId)))
+}
+
+function withoutSourceGame(item: MistakeItem, gameId: string): MistakeItem {
+  const remaining = (item.extraSourceGames ?? []).filter((source) => source.gameId !== gameId)
+  if (item.sourceGameId !== gameId) return { ...item, extraSourceGames: remaining }
+  const next = remaining.shift()
+  return { ...item, sourceGameId: next?.gameId, sourcePly: next?.ply, sourceGameLabel: undefined, extraSourceGames: remaining, detached: !next }
 }
 
 /**
@@ -231,10 +244,10 @@ export function detachMistakesForGame(gameId: string, storage: Storage = appStor
   let updated = 0
   try {
     for (const item of loadMistakes(storage)) {
-      if (item.source === 'review' && item.sourceGameId === gameId) {
+      if (hasSourceGame(item, gameId)) {
         storage.setItem(
           KEY_PREFIX + item.id,
-          JSON.stringify({ ...item, sourceGameId: undefined, detached: true }),
+          JSON.stringify(withoutSourceGame(item, gameId)),
         )
         updated += 1
       }
@@ -249,8 +262,10 @@ export function deleteMistakesForGame(gameId: string, storage: Storage = appStor
   let removed = 0
   try {
     for (const item of loadMistakes(storage)) {
-      if (item.source === 'review' && item.sourceGameId === gameId) {
-        storage.removeItem(KEY_PREFIX + item.id)
+      if (hasSourceGame(item, gameId)) {
+        const remaining = withoutSourceGame(item, gameId)
+        if (remaining.sourceGameId) storage.setItem(KEY_PREFIX + item.id, JSON.stringify(remaining))
+        else storage.removeItem(KEY_PREFIX + item.id)
         removed += 1
       }
     }

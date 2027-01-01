@@ -18,6 +18,7 @@ import {
 import type { OpeningEntry } from './openings'
 import type { AppSettings } from './settings'
 import { appStorage } from './remoteStorage'
+import { applyRepertoireMove } from './repertoireDrill'
 
 type LineSrs = {
   intervalDays: number
@@ -154,6 +155,7 @@ export function Repertoire({
   const [drillLine, setDrillLine] = useState<Line | null>(null)
   const [drillSide, setDrillSide] = useState<Color>('w')
   const [drillPly, setDrillPly] = useState(0)
+  const [drillAlternativeFen, setDrillAlternativeFen] = useState<string | null>(null)
   const [drillStatus, setDrillStatus] = useState('')
 
   const position = useMemo(() => positionFromLine(moves), [moves])
@@ -348,12 +350,13 @@ export function Repertoire({
 
   // Repertoire trainer helpers
   const drillPos = useMemo(
-    () => (drillLine ? positionFromLine(drillLine.moves.slice(0, drillPly)) : new Chess()),
-    [drillLine, drillPly],
+    () => drillAlternativeFen ? new Chess(drillAlternativeFen) : (drillLine ? positionFromLine(drillLine.moves.slice(0, drillPly)) : new Chess()),
+    [drillLine, drillPly, drillAlternativeFen],
   )
 
   function startDrill(line: Line, side: Color) {
     setDrillLine(line)
+    setDrillAlternativeFen(null)
     setDrillSide(side)
     setDrillPly(side === 'b' && line.moves.length > 0 ? 1 : 0)
     setDrillStatus('')
@@ -363,10 +366,14 @@ export function Repertoire({
   function handleDrillMove(move: MoveInput) {
     if (!drillLine || drillPly >= drillLine.moves.length) return
     const expected = drillLine.moves[drillPly]
-    const playedUci = toUci(move)
     const posKey = canonicalPositionKey(drillPos.fen())
     const acceptedAlts = drillLine.alternatives?.[posKey] ?? []
-    if (playedUci === toUci(expected) || acceptedAlts.includes(playedUci)) {
+    const result = applyRepertoireMove(drillPos, move, expected, acceptedAlts)
+    if (result.kind === 'alternative' && result.fen) {
+      setDrillAlternativeFen(result.fen)
+      setDrillPly(drillLine.moves.length)
+      setDrillStatus(lang === 'vi' ? 'Đúng nước thay thế. Biến chính kết thúc tại đây.' : 'Alternative accepted. The main line ends here.')
+    } else if (result.kind === 'main') {
       let nextPly = drillPly + 1
       if (nextPly < drillLine.moves.length) nextPly += 1
       setDrillPly(Math.min(nextPly, drillLine.moves.length))

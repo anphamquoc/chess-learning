@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAdaptiveDailyPlan, computeSkillProfile } from './insights'
+import { buildAdaptiveDailyPlan, computeSkillProfile, loadDailyPlanProgress, saveDailyPlanProgress } from './insights'
 
 describe('insights & adaptive daily plan', () => {
   it('withholds scores when below minimum sample thresholds', () => {
@@ -41,5 +41,14 @@ describe('insights & adaptive daily plan', () => {
       expect(blocks[0].id).toBe('srs')
       expect(blocks.some((b) => b.titleVi.includes('Knight fork'))).toBe(true)
     }
+  })
+
+  it('persists completed and skipped tasks for the same day and resets on the next day', () => {
+    const values = new Map<string, string>()
+    const storage: Storage = { get length() { return values.size }, clear: () => values.clear(), getItem: key => values.get(key) ?? null, key: index => [...values.keys()][index] ?? null, removeItem: key => { values.delete(key) }, setItem: (key, value) => { values.set(key, value) } }
+    const today = new Date(2026, 11, 31, 12)
+    saveDailyPlanProgress({ date: '2026-12-31', budgetMinutes: 30, completedIds: ['srs'], skippedIds: ['lesson'] }, storage)
+    expect(loadDailyPlanProgress(storage, today)).toEqual({ date: '2026-12-31', budgetMinutes: 30, completedIds: ['srs'], skippedIds: ['lesson'] })
+    expect(loadDailyPlanProgress(storage, new Date(2027, 0, 1, 12))).toEqual({ date: '2027-01-01', budgetMinutes: 20, completedIds: [], skippedIds: [] })
   })
 })

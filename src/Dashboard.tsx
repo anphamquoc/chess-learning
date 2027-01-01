@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { buildPosition, classifyPersonalGameResult, gameOutcome } from './chess'
 import type { GameRecord } from './chess'
+import { summarizeDashboardGames } from './dashboardStats'
 import { loadCompletedEndgames, endgameExercises } from './endgames'
 import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
@@ -41,27 +42,7 @@ export function Dashboard({
     [language],
   )
 
-  const stats = useMemo(() => {
-    let wins = 0
-    let draws = 0
-    let losses = 0
-    let neutralCompleted = 0
-    let activeCount = 0
-    let unfinished: GameRecord | null = null
-    for (const entry of games) {
-      const result = classifyPersonalGameResult(entry)
-      if (result === 'active') {
-        activeCount += 1
-        if (!unfinished) unfinished = entry
-      } else if (result === 'win') wins += 1
-      else if (result === 'draw') draws += 1
-      else if (result === 'loss') losses += 1
-      else neutralCompleted += 1
-    }
-    const personalCompleted = wins + draws + losses
-    const completed = personalCompleted + neutralCompleted
-    return { total: games.length, completed, personalCompleted, neutralCompleted, activeCount, wins, draws, losses, unfinished }
-  }, [games])
+  const stats = useMemo(() => summarizeDashboardGames(games), [games])
   const backupMeta = useMemo(() => loadLastGameBackupMeta(), [])
 
   const { plan, dailySummary, streak, puzzleRating } = useMemo(() => {
@@ -191,8 +172,8 @@ export function Dashboard({
           </div>
           <span className="subtle-text mono">
             {language === 'vi'
-              ? `${stats.wins}T · ${stats.draws}H · ${stats.losses}B${stats.neutralCompleted > 0 ? ` (${stats.neutralCompleted} trung lập)` : ''}`
-              : `${stats.wins}W · ${stats.draws}D · ${stats.losses}L${stats.neutralCompleted > 0 ? ` (${stats.neutralCompleted} neutral)` : ''}`}
+              ? `${stats.wins}T · ${stats.draws}H · ${stats.losses}B${stats.neutralCompleted > 0 ? ` · ${stats.neutralCompleted} trung lập` : ''}${stats.practiceCompleted > 0 ? ` · ${stats.practiceCompleted} luyện tập` : ''}`
+              : `${stats.wins}W · ${stats.draws}D · ${stats.losses}L${stats.neutralCompleted > 0 ? ` · ${stats.neutralCompleted} neutral` : ''}${stats.practiceCompleted > 0 ? ` · ${stats.practiceCompleted} practice` : ''}`}
           </span>
         </div>
 

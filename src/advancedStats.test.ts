@@ -63,4 +63,21 @@ describe('advancedStats & skillMap (GJ-ENH-07, GJ-ENH-08)', () => {
     expect(tacticsFilled.score).toBe(80)
     expect(tacticsFilled.status).toBe('solid')
   })
+
+  it('applies color, source and time filters to the current and previous periods', () => {
+    const now = Date.parse('2027-01-15T12:00:00Z')
+    const base = importGamePgn('[Result "1-0"]\n\n1. e4 e5 1-0', 'en', 'w')
+    const day = 86_400_000
+    const games = [
+      { ...base, id: 'current', updatedAt: new Date(now - day).toISOString() },
+      { ...base, id: 'previous', updatedAt: new Date(now - 10 * day).toISOString() },
+      { ...base, id: 'black', playerColor: 'b' as const, updatedAt: new Date(now - day).toISOString() },
+      { ...base, id: 'bot', imported: false, mode: 'bot' as const, updatedAt: new Date(now - day).toISOString() },
+    ]
+    const stats = computeAdvancedStats(games, { days: 7, color: 'w', source: 'imported', now })
+    expect(stats.includedGames).toBe(1)
+    expect(stats.wins).toBe(1)
+    expect(stats.previousPeriodWinRatePct).toBe(100)
+    expect(stats.clockStats).toEqual({ available: false, reason: 'no_clock_data' })
+  })
 })

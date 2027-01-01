@@ -133,7 +133,8 @@ describe('mistake library & SRS', () => {
     expect(detachMistakesForGame('g1', store)).toBe(1)
     expect(countMistakesForGame('g1', store)).toBe(0)
     const detached = loadMistakes(store)[0]
-    expect(detached.detached).toBe(true)
+    expect(detached.sourceGameId).toBe('g2')
+    expect(detached.detached).not.toBe(true)
     expect(detached.intervalDays).toBe(1)
 
     // Delete removes only matching linked review mistakes
@@ -146,5 +147,20 @@ describe('mistake library & SRS', () => {
     expect(deleteMistakesForGame('g3', store)).toBe(1)
     expect(loadMistakes(store)).toHaveLength(1)
     expect(loadMistakes(store)[0].id).toBe(first.id)
+  })
+
+  it('keeps shared cards and their schedule when either linked game is removed', () => {
+    const store = memoryStorage()
+    const input = { fen: '4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', bestMove: 'e2e4', source: 'review' as const, sourcePly: 0 }
+    const card = upsertMistake({ ...input, sourceGameId: 'first' }, 1000, store)
+    const scheduled = reviewMistake(card.id, 'good', 1000, store)!
+    upsertMistake({ ...input, sourceGameId: 'second' }, 2000, store)
+    expect(countMistakesForGame('second', store)).toBe(1)
+    expect(deleteMistakesForGame('first', store)).toBe(1)
+    expect(countMistakesForGame('first', store)).toBe(0)
+    expect(countMistakesForGame('second', store)).toBe(1)
+    expect(loadMistakes(store)[0].dueAt).toBe(scheduled.dueAt)
+    expect(deleteMistakesForGame('second', store)).toBe(1)
+    expect(loadMistakes(store)).toHaveLength(0)
   })
 })

@@ -17,6 +17,22 @@ describe('opening explorer', () => {
     expect(next).toContain('d4')
   })
 
+  it('normalizes clocks and uncapturable en passant but preserves legal captures and castling rights', () => {
+    const noCapture = '4k3/8/8/3p4/8/8/8/4K3 w - d6 0 2'
+    expect(canonicalPositionKey(noCapture)).toBe(canonicalPositionKey('4k3/8/8/3p4/8/8/8/4K3 w - - 17 42'))
+    const capturable = '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2'
+    expect(canonicalPositionKey(capturable)).not.toBe(canonicalPositionKey('4k3/8/8/3pP3/8/8/8/4K3 w - - 0 2'))
+    expect(canonicalPositionKey('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1')).not.toBe(canonicalPositionKey('r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1'))
+  })
+
+  it('counts a repeated position and continuation only once per game', () => {
+    const repeated = importGamePgn('[Result "1/2-1/2"]\n\n1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 1/2-1/2', 'en', 'w')
+    const tree = buildPersonalOpeningTree([repeated])
+    const root = tree.nodes.get(tree.rootKey)!
+    expect(root.games).toBe(1)
+    expect(root.continuations.find((move) => move.san === 'Nf3')?.games).toBe(1)
+  })
+
   it('merges transpositions into one canonical node while excluding neutral, ongoing, and practice games (GJ-ENH-05)', () => {
     const line1 = importGamePgn('[Result "1-0"]\n\n1. d4 d5 2. Nf3 Nf6 1-0', 'vi', 'w')
     const line2 = importGamePgn('[Result "0-1"]\n\n1. Nf3 Nf6 2. d4 d5 0-1', 'vi', 'w')

@@ -49,14 +49,22 @@ export function splitBulkPgn(raw: string): string[] {
 
 /**
  * Computes a deterministic normalized fingerprint for deduplication across
- * formatting differences without merging distinct games.
+ * formatting differences. When both player names and a complete date are
+ * available they identify the game; otherwise moves and result are used.
  */
 export function gameFingerprint(game: GameRecord): string {
   const fen = game.startingFen?.trim() ?? 'start'
   const uci = game.moves.map(toUci).join(' ')
   const outcome = gameOutcome(game, buildPosition(game))
   const res = outcome ? (outcome.winner === 'w' ? '1-0' : outcome.winner === 'b' ? '0-1' : '1/2-1/2') : '*'
-  return `${fen}|${uci}|${res}`
+  const headers = game.pgnHeaders ?? {}
+  const white = headers.White?.trim().toLowerCase()
+  const black = headers.Black?.trim().toLowerCase()
+  const date = headers.Date?.trim()
+  const identity = white && black && white !== '?' && black !== '?' && date && /^\d{4}\.\d{2}\.\d{2}$/.test(date)
+    ? [white, black, date, headers.Round?.trim().toLowerCase() || '']
+    : []
+  return JSON.stringify([fen, uci, res, ...identity])
 }
 
 /**
