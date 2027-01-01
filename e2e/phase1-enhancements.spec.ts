@@ -29,6 +29,12 @@ test('Phase 1 (GJ-ENH-01..04): Critical Moments, progressive Retry hints, Person
 
   // GJ-ENH-02: Retry progressive hint ladder (1/3 -> 2/3 -> 3/3) and clean exit
   await g4Card.getByRole('button', { name: 'Thử lại' }).click()
+  await expect(page.getByRole('region', { name: 'Engine analysis' })).toHaveCount(0)
+  await expect(page.locator('.coach-card')).toHaveCount(0)
+  await expect(page.getByRole('tablist', { name: 'Chế độ xem nước đi' })).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('region', { name: 'Engine analysis' })).toHaveCount(0)
+  await expect(page.locator('.coach-card')).toHaveCount(0)
   await page.getByRole('button', { name: /Gợi ý \(0\/3\)/ }).click()
   await expect(page.getByRole('status').filter({ hasText: /Gợi ý 1\/3/ })).toBeVisible()
   await page.getByRole('button', { name: /Gợi ý \(1\/3\)/ }).click()

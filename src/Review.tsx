@@ -107,6 +107,7 @@ export function Review({
   const [retrying, setRetrying] = useState(false)
   const [retryHintLevel, setRetryHintLevel] = useState<0 | 1 | 2 | 3>(0)
   const [retryBusy, setRetryBusy] = useState(false)
+  const [retryAttempts, setRetryAttempts] = useState(0)
   const [showLine, setShowLine] = useState(true)
   const [phaseFilter, setPhaseFilter] = useState<GamePhase | null>(null)
   const [momentTab, setMomentTab] = useState<'highlights' | 'key' | 'all'>('highlights')
@@ -337,6 +338,7 @@ export function Review({
     setRetrying(false)
     setRetryHintLevel(0)
     setRetryBusy(false)
+    setRetryAttempts(0)
     setRetryMessage('')
     setRetryTone('neutral')
     setThreatArrow(null)
@@ -475,6 +477,7 @@ export function Review({
     const candidateUci = toUci(move)
     const assisted = retryHintLevel > 0
     if (candidateUci === record.before.bestMove) {
+      setRetryAttempts((count) => count + 1)
       rememberReviewRetry(game.id, ply, true, assisted)
       setRetryTone('ok')
       setRetryMessage(
@@ -500,6 +503,7 @@ export function Review({
       const applied = checkPos.move(move)
       if (!applied) return
       if (checkPos.isCheckmate()) {
+        setRetryAttempts((count) => count + 1)
         rememberReviewRetry(game.id, ply, true, assisted)
         setRetryTone('ok')
         setRetryMessage(lang === 'vi' ? 'Chiếu hết! Chấp nhận nước tương đương.' : 'Checkmate! Equivalent best accepted.')
@@ -512,6 +516,12 @@ export function Review({
       const after = await worker.search({ fen: checkPos.fen(), depth: evalDepth })
       if (request !== generation.current) return
       const candLoss = computeMoveLossCp(record.before.score, after.score)
+      if (candLoss === null) {
+        setRetryTone('neutral')
+        setRetryMessage(lang === 'vi' ? 'Chưa đánh giá được nước đi — không chấm sai.' : 'Could not evaluate the move — not marked wrong.')
+        return
+      }
+      setRetryAttempts((count) => count + 1)
       if (candLoss !== null && candLoss <= 35) {
         rememberReviewRetry(game.id, ply, true, assisted)
         setRetryTone('ok')
@@ -524,12 +534,11 @@ export function Review({
         setShowLine(true)
       } else {
         rememberReviewRetry(game.id, ply, false, assisted)
-        const replySan = after.bestMove ? formatUciPvToSan(checkPos.fen(), [after.bestMove], 1) : ''
         setRetryTone('alert')
         setRetryMessage(
           lang === 'vi'
-            ? `Chưa tối ưu${candLoss !== null ? ` (~−${candLoss} cp)` : ''}${replySan ? ` — đối thủ có thể đi ${replySan}` : ''}. Hãy thử lại hoặc bấm Gợi ý.`
-            : `Not best${candLoss !== null ? ` (~−${candLoss} cp)` : ''}${replySan ? ` — opponent can reply ${replySan}` : ''}. Try again or use Hint.`,
+            ? `Chưa tối ưu (~−${candLoss} cp). Hãy thử lại hoặc bấm Gợi ý.`
+            : `Not best (~−${candLoss} cp). Try again or use Hint.`,
         )
       }
     } catch (err) {
@@ -677,6 +686,31 @@ export function Review({
               ? 'Hòa cờ.'
               : 'Draw.'
             : ''
+
+  if (retrying && mode === 'review' && record?.before.bestMove) {
+    return (
+      <div className="page-container">
+        <h1 className="page-title">{lang === 'vi' ? 'Thử lại thế cờ' : 'Retry position'}</h1>
+        <p>{lang === 'vi' ? 'Mục tiêu: Tìm nước tốt nhất' : 'Goal: Find the best move'} · {position.turn() === 'w' ? t(lang, 'white') : t(lang, 'black')} · {lang === 'vi' ? `Số lần thử: ${retryAttempts}` : `Attempts: ${retryAttempts}`}</p>
+        <div className="review-layout">
+          <div className="board-column">
+            <Board position={position} orientation={orientation} arrows={retryHintInfo?.showArrow && bestMoveInput ? [{ from: bestMoveInput.from, to: bestMoveInput.to, color: '#3fb97c' }] : []} highlightedSquares={retryHighlightedSquares} squareBadges={{}} autoQueen={settings.autoQueen} showCoordinates={settings.showCoordinates} language={lang} interactive={!retryBusy} onMove={tryMove} />
+          </div>
+          <section className="panel" aria-label={lang === 'vi' ? 'Thử lại' : 'Retry'}>
+            <div className="panel-body">
+              <div className="header-actions">
+                {retryHintLevel < 3 && <button type="button" className="btn btn-secondary btn-sm" disabled={retryBusy} onClick={() => setRetryHintLevel((lvl) => Math.min(3, lvl + 1) as 1 | 2 | 3)}>{lang === 'vi' ? `Gợi ý (${retryHintLevel}/3)` : `Hint (${retryHintLevel}/3)`}</button>}
+                <button type="button" className="btn btn-ghost btn-sm" disabled={retryBusy} onClick={() => { rememberReviewRetry(game.id, ply, false, true); setRetrying(false); setRetryHintLevel(0); setShowLine(true); setRetryMessage(lang === 'vi' ? 'Đã hiện đáp án (tính là có hỗ trợ).' : 'Answer revealed (marked assisted).') }}>{t(lang, 'showEngineLine')}</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => { cancelWork(); setRetryBusy(false); setRetrying(false); setRetryHintLevel(0); setShowLine(true); setRetryMessage('') }}>{lang === 'vi' ? 'Thoát thử lại' : 'Exit retry'}</button>
+              </div>
+              {retryHintInfo && <p className="subtle-text" role="status">{retryHintInfo.text}</p>}
+              {retryMessage && <p className={retryTone === 'alert' ? 'status-alert' : 'status-ok'} role="status">{retryMessage}</p>}
+            </div>
+          </section>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="page-container">
@@ -1287,6 +1321,7 @@ export function Review({
                           setShowLine(false)
                           setRetrying(true)
                           setRetryHintLevel(0)
+                          setRetryAttempts(0)
                           setRetryTone('neutral')
                           setRetryMessage(t(lang, 'retryPrompt'))
                         }}
@@ -1539,6 +1574,7 @@ export function Review({
                                   setShowLine(false)
                                   setRetrying(true)
                                   setRetryHintLevel(0)
+                                  setRetryAttempts(0)
                                   setRetryMessage(t(lang, 'retryPrompt'))
                                 }}
                               >
