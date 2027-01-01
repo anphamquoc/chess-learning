@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { detectOpening, getOpeningContinuations } from './openings'
+import { importGamePgn } from './chess'
+import { buildPersonalOpeningTree, canonicalPositionKey, detectOpening, getOpeningContinuations } from './openings'
 
 describe('opening explorer', () => {
   it('detects the most specific matching ECO opening', () => {
@@ -14,5 +15,29 @@ describe('opening explorer', () => {
     expect(next).toContain('Bc4')
     expect(next).toContain('Bb5')
     expect(next).toContain('d4')
+  })
+
+  it('merges transpositions into one canonical node while excluding neutral, ongoing, and practice games (GJ-ENH-05)', () => {
+    const line1 = importGamePgn('[Result "1-0"]\n\n1. d4 d5 2. Nf3 Nf6 1-0', 'vi', 'w')
+    const line2 = importGamePgn('[Result "0-1"]\n\n1. Nf3 Nf6 2. d4 d5 0-1', 'vi', 'w')
+    const neutral = importGamePgn('[Result "1-0"]\n\n1. d4 d5 1-0', 'vi')
+    const practice = { ...importGamePgn('[Result "1-0"]\n\n1. d4 d5 1-0', 'vi', 'w'), isPractice: true }
+
+    const tree = buildPersonalOpeningTree([line1, line2, neutral, practice], { color: 'w' })
+    expect(tree.includedGames).toBe(2)
+    expect(tree.excludedGames).toBe(2)
+
+    // Both move orders reach the exact same canonical position after 2 moves
+    const key = canonicalPositionKey('rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 2 3')
+    const node = tree.nodes.get(key)
+    expect(node?.games).toBe(2)
+    expect(node?.wins).toBe(1)
+    expect(node?.losses).toBe(1)
+    expect(node?.winRate).toBe(50)
+    expect(node?.lowSample).toBe(true)
+
+    // Different castling rights must stay distinct
+    const diffCastling = canonicalPositionKey('rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R w - - 2 3')
+    expect(diffCastling).not.toBe(key)
   })
 })

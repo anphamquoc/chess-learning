@@ -6,16 +6,34 @@ import { createGame, fromUci, toUci } from './chess'
 import type { Color, GameRecord, MoveInput } from './chess'
 import { t } from './i18n'
 import { IconCheck, IconCopy, IconFlip, IconPlay, IconPlus, IconSearch, IconTrash, IconUndo } from './Icons'
-import { computeOpeningStats, detectOpening, getOpeningBook, getOpeningContinuations, loadFullOpeningBook } from './openings'
+import {
+  buildPersonalOpeningTree,
+  canonicalPositionKey,
+  computeOpeningStats,
+  detectOpening,
+  getOpeningBook,
+  getOpeningContinuations,
+  loadFullOpeningBook,
+} from './openings'
 import type { OpeningEntry } from './openings'
 import type { AppSettings } from './settings'
 import { appStorage } from './remoteStorage'
+
+type LineSrs = {
+  intervalDays: number
+  ease: number
+  repetitions: number
+  dueAt: number
+}
 
 type Line = {
   id: string
   name: string
   moves: MoveInput[]
   updatedAt: number
+  notes?: string
+  alternatives?: Record<string, string[]>
+  srs?: LineSrs
 }
 
 type RepTab = 'explore' | 'repertoire' | 'trainer'
@@ -23,6 +41,7 @@ type RepTab = 'explore' | 'repertoire' | 'trainer'
 const keyPrefix = 'gambit-repertoire:v1:'
 const maxNameLength = 80
 const maxPlies = 120
+const DAY_MS = 86_400_000
 
 function isLegal(position: Chess, move: MoveInput) {
   return position
@@ -40,7 +59,15 @@ function positionFromLine(moves: readonly MoveInput[], validate = false) {
 }
 
 function readLine(key: string, saved: string): Line | null {
-  const line = JSON.parse(saved) as Partial<{ id: string; name: string; moves: unknown[]; updatedAt: number }> | null
+  const line = JSON.parse(saved) as Partial<{
+    id: string
+    name: string
+    moves: unknown[]
+    updatedAt: number
+    notes?: string
+    alternatives?: Record<string, string[]>
+    srs?: LineSrs
+  }> | null
   if (!line || typeof line.id !== 'string' || key !== keyPrefix + line.id) return null
   if (typeof line.name !== 'string' || !line.name.trim() || line.name.length > maxNameLength) return null
   if (typeof line.updatedAt !== 'number' || !Number.isFinite(line.updatedAt)) return null
@@ -52,7 +79,15 @@ function readLine(key: string, saved: string): Line | null {
     moves.push(move)
   }
   positionFromLine(moves, true)
-  return { id: line.id, name: line.name.trim(), moves, updatedAt: line.updatedAt }
+  return {
+    id: line.id,
+    name: line.name.trim(),
+    moves,
+    updatedAt: line.updatedAt,
+    ...(typeof line.notes === 'string' && { notes: line.notes }),
+    ...(line.alternatives && typeof line.alternatives === 'object' && { alternatives: line.alternatives }),
+    ...(line.srs && typeof line.srs.dueAt === 'number' && { srs: line.srs }),
+  }
 }
 
 function readSavedLines() {
@@ -91,6 +126,8 @@ export function Repertoire({
   const [lineId, setLineId] = useState<string | null>(null)
   const [moves, setMoves] = useState<MoveInput[]>([])
   const [name, setName] = useState('')
+  const [lineNotes, setLineNotes] = useState('')
+  const [lineAlts, setLineAlts] = useState<Record<string, string[]>>({})
   const [orientation, setOrientation] = useState<Color>('w')
   const [message, setMessage] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -99,6 +136,9 @@ export function Repertoire({
   const [ecoVol, setEcoVol] = useState<'all' | 'A' | 'B' | 'C' | 'D' | 'E'>('all')
   const [visibleLimit, setVisibleLimit] = useState(60)
   const [bookVersion, setBookVersion] = useState(0)
+  const [treeColor, setTreeColor] = useState<'all' | Color>('all')
+  const [treeSource, setTreeSource] = useState<'all' | 'bot' | 'local' | 'imported'>('all')
+  const [treeDays, setTreeDays] = useState<7 | 30 | 90 | 'all'>('all')
 
   useEffect(() => {
     let active = true
@@ -131,6 +171,23 @@ export function Repertoire({
     return getOpeningContinuations(notation)
   }, [bookVersion, notation])
   const openingStats = useMemo(() => computeOpeningStats(games), [games])
+  const personalTree = useMemo(
+    () => buildPersonalOpeningTree(games, { color: treeColor, source: treeSource, days: treeDays }),
+    [games, treeColor, treeDays, treeSource],
+  )
+  const currentTreeNode = personalTree.nodes.get(canonicalPositionKey(position.fen())) ?? null
+  const repCoverage = useMemo(() => {
+    const now = Date.now()
+    let remembered = 0
+    let due = 0
+    let unseen = 0
+    for (const l of saved.lines) {
+      if (!l.srs) unseen += 1
+      else if (l.srs.dueAt <= now) due += 1
+      else remembered += 1
+    }
+    return { remembered, due, unseen }
+  }, [saved.lines])
 
   const volumeCounts = useMemo(() => {
     const counts: Record<'all' | 'A' | 'B' | 'C' | 'D' | 'E', number> = {
@@ -221,6 +278,8 @@ export function Repertoire({
   function open(line: Line) {
     setLineId(line.id)
     setName(line.name)
+    setLineNotes(line.notes ?? '')
+    setLineAlts(line.alternatives ?? {})
     edit(line.moves)
     setTab('repertoire')
   }
@@ -228,6 +287,8 @@ export function Repertoire({
   function reset() {
     setLineId(null)
     setName('')
+    setLineNotes('')
+    setLineAlts({})
     edit([])
   }
 
@@ -255,7 +316,16 @@ export function Repertoire({
     const trimmed = name.trim() || (detected ? `${detected.eco} ${detected.name}` : '')
     if (!trimmed || trimmed.length > maxNameLength || moves.length === 0) return
     const id = lineId ?? createGame().id
-    const line: Line = { id, name: trimmed, moves, updatedAt: Date.now() }
+    const existingLine = saved.lines.find((l) => l.id === id)
+    const line: Line = {
+      id,
+      name: trimmed,
+      moves,
+      updatedAt: Date.now(),
+      ...(lineNotes.trim() && { notes: lineNotes.trim() }),
+      ...(Object.keys(lineAlts).length > 0 && { alternatives: lineAlts }),
+      ...(existingLine?.srs && { srs: existingLine.srs }),
+    }
     try {
       appStorage.setItem(keyPrefix + id, JSON.stringify({ ...line, moves: line.moves.map(toUci) }))
       setLineId(id)
@@ -293,7 +363,10 @@ export function Repertoire({
   function handleDrillMove(move: MoveInput) {
     if (!drillLine || drillPly >= drillLine.moves.length) return
     const expected = drillLine.moves[drillPly]
-    if (toUci(move) === toUci(expected)) {
+    const playedUci = toUci(move)
+    const posKey = canonicalPositionKey(drillPos.fen())
+    const acceptedAlts = drillLine.alternatives?.[posKey] ?? []
+    if (playedUci === toUci(expected) || acceptedAlts.includes(playedUci)) {
       let nextPly = drillPly + 1
       if (nextPly < drillLine.moves.length) nextPly += 1
       setDrillPly(Math.min(nextPly, drillLine.moves.length))
@@ -301,6 +374,38 @@ export function Repertoire({
     } else {
       setDrillStatus(t(lang, 'drillWrong'))
     }
+  }
+
+  function gradeDrillLine(rating: 'again' | 'hard' | 'good' | 'easy') {
+    if (!drillLine) return
+    const prev: LineSrs = drillLine.srs ?? { intervalDays: 0, ease: 2.5, repetitions: 0, dueAt: Date.now() }
+    let { intervalDays, ease, repetitions } = prev
+    if (rating === 'again') {
+      repetitions = 0
+      intervalDays = 0.25
+      ease = Math.max(1.3, ease - 0.2)
+    } else if (rating === 'hard') {
+      repetitions = Math.max(1, repetitions)
+      intervalDays = Math.max(1, Math.round((intervalDays || 1) * 1.2))
+      ease = Math.max(1.3, ease - 0.15)
+    } else if (rating === 'good') {
+      repetitions += 1
+      intervalDays = repetitions === 1 ? 1 : repetitions === 2 ? 3 : Math.round(intervalDays * ease)
+    } else {
+      repetitions += 1
+      ease = Math.min(3.0, ease + 0.15)
+      intervalDays = repetitions === 1 ? 4 : Math.round(Math.max(2, intervalDays) * ease * 1.3)
+    }
+    const nextSrs: LineSrs = { intervalDays, ease, repetitions, dueAt: Date.now() + Math.round(intervalDays * DAY_MS) }
+    const updated: Line = { ...drillLine, srs: nextSrs, updatedAt: Date.now() }
+    appStorage.setItem(keyPrefix + updated.id, JSON.stringify({ ...updated, moves: updated.moves.map(toUci) }))
+    setDrillLine(updated)
+    setSaved(readSavedLines())
+    setDrillStatus(
+      lang === 'vi'
+        ? `Đã hẹn ôn lại sau ${intervalDays < 1 ? '6 giờ' : `${intervalDays} ngày`}.`
+        : `Next drill scheduled in ${intervalDays < 1 ? '6h' : `${intervalDays}d`}.`,
+    )
   }
 
   return (
@@ -353,6 +458,20 @@ export function Repertoire({
                     </button>
                   </div>
                 </div>
+                <div className="subtle-text" style={{ fontSize: '0.75rem' }}>
+                  {lang === 'vi'
+                    ? `Độ phủ: ${repCoverage.remembered} đã nhớ · ${repCoverage.due} đến hạn · ${repCoverage.unseen} chưa luyện`
+                    : `Coverage: ${repCoverage.remembered} remembered · ${repCoverage.due} due · ${repCoverage.unseen} unpracticed`}
+                </div>
+                {drillLine && (
+                  <div className="srs-grid">
+                    {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
+                      <button key={r} type="button" className="btn btn-secondary btn-sm" onClick={() => gradeDrillLine(r)}>
+                        {t(lang, r === 'again' ? 'srsAgain' : r === 'hard' ? 'srsHard' : r === 'good' ? 'srsGood' : 'srsEasy')}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {drillStatus && (
                   <p className={drillStatus === t(lang, 'drillWrong') ? 'status-alert' : 'status-ok'} role="status">
                     {drillStatus}
@@ -373,6 +492,7 @@ export function Repertoire({
                           <strong>{line.name}</strong>
                           <span>
                             {line.moves.length} {t(lang, 'pliesUnit')}
+                            {line.srs ? (line.srs.dueAt <= Date.now() ? (lang === 'vi' ? ' · đến hạn' : ' · due') : ` · ${line.srs.intervalDays}d`) : ''}
                           </span>
                         </button>
                       </li>
@@ -536,6 +656,89 @@ export function Repertoire({
             </section>
 
             {tab === 'explore' ? (
+              <>
+              <section className="panel" aria-labelledby="personal-explorer-heading">
+                <div className="panel-head">
+                  <h2 id="personal-explorer-heading">
+                    {lang === 'vi' ? 'Cây khai cuộc từ ván cá nhân' : 'Personal Opening Tree'}
+                  </h2>
+                  <span className="subtle-text mono">
+                    {personalTree.includedGames} {lang === 'vi' ? 'ván' : 'games'}
+                  </span>
+                </div>
+                <div className="panel-body">
+                  <div className="training-toolbar">
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+                      aria-label={lang === 'vi' ? 'Màu ván cá nhân' : 'Personal tree color'}
+                      value={treeColor}
+                      onChange={(e) => setTreeColor(e.target.value as 'all' | Color)}
+                    >
+                      <option value="all">{lang === 'vi' ? 'Màu: Cả hai' : 'Color: Both'}</option>
+                      <option value="w">{t(lang, 'white')}</option>
+                      <option value="b">{t(lang, 'black')}</option>
+                    </select>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+                      aria-label={lang === 'vi' ? 'Nguồn ván cá nhân' : 'Personal tree source'}
+                      value={treeSource}
+                      onChange={(e) => setTreeSource(e.target.value as 'all' | 'bot' | 'local' | 'imported')}
+                    >
+                      <option value="all">{lang === 'vi' ? 'Nguồn: Tất cả' : 'Source: All'}</option>
+                      <option value="bot">Bot</option>
+                      <option value="local">Local</option>
+                      <option value="imported">Import</option>
+                    </select>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+                      aria-label={lang === 'vi' ? 'Thời gian ván cá nhân' : 'Personal tree period'}
+                      value={treeDays}
+                      onChange={(e) => setTreeDays(e.target.value === 'all' ? 'all' : (Number(e.target.value) as 7 | 30 | 90))}
+                    >
+                      <option value="all">{lang === 'vi' ? 'Mọi thời gian' : 'All time'}</option>
+                      <option value={7}>{lang === 'vi' ? '7 ngày' : '7d'}</option>
+                      <option value={30}>{lang === 'vi' ? '30 ngày' : '30d'}</option>
+                      <option value={90}>{lang === 'vi' ? '90 ngày' : '90d'}</option>
+                    </select>
+                  </div>
+                  {personalTree.includedGames === 0 ? (
+                    <p className="muted-text" style={{ fontSize: '0.8rem', margin: 0 }}>
+                      {lang === 'vi'
+                        ? 'Chưa có ván hoàn thành xác định màu của bạn (loại trừ ván trung lập, đang chơi & luyện tập).'
+                        : 'No completed personal games match these filters (neutral, ongoing & practice games excluded).'}
+                    </p>
+                  ) : currentTreeNode && currentTreeNode.continuations.length > 0 ? (
+                    <>
+                      <div className="subtle-text mono" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'vi'
+                          ? `Thế cờ hiện tại: ${currentTreeNode.games} ván · ${currentTreeNode.wins}T/${currentTreeNode.draws}H/${currentTreeNode.losses}B (${currentTreeNode.winRate}%)${currentTreeNode.lowSample ? ' · mẫu nhỏ' : ''}`
+                          : `Current position: ${currentTreeNode.games} games · ${currentTreeNode.wins}W/${currentTreeNode.draws}D/${currentTreeNode.losses}L (${currentTreeNode.winRate}%)${currentTreeNode.lowSample ? ' · low sample' : ''}`}
+                      </div>
+                      <ul className="list-stack" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                        {currentTreeNode.continuations.map((c) => (
+                          <li key={c.uci} className="kv-row" style={{ gap: '0.5rem' }}>
+                            <button type="button" className="btn btn-ghost btn-sm mono" onClick={() => playSan(c.san)}>
+                              {c.san}
+                            </button>
+                            <span className="subtle-text mono" style={{ fontSize: '0.74rem' }}>
+                              n={c.games} · {c.wins}T/{c.draws}H/{c.losses}B ({c.winRate}%){c.lowSample ? ' *' : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p className="muted-text" style={{ fontSize: '0.8rem', margin: 0 }}>
+                      {lang === 'vi'
+                        ? 'Chưa có nước tiếp theo từ thế cờ này trong lịch sử cá nhân.'
+                        : 'No follow-up moves reached from this position in your personal games.'}
+                    </p>
+                  )}
+                </div>
+              </section>
               <section className="panel">
                 <div className="panel-head">
                   <h2>{lang === 'vi' ? 'Kho khai cuộc ECO' : 'ECO Opening Library'}</h2>
@@ -643,6 +846,7 @@ export function Repertoire({
                   )}
                 </div>
               </section>
+              </>
             ) : (
               <section className="panel">
                 <div className="panel-head">

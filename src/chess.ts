@@ -14,7 +14,7 @@ export type MoveInput = {
   promotion?: Promotion
 }
 
-export type PlayVariant = 'standard' | 'coach' | 'opening' | 'adaptive' | 'handicap' | 'eve'
+export type PlayVariant = 'standard' | 'coach' | 'test' | 'opening' | 'adaptive' | 'handicap' | 'eve'
 export type PgnResult = '1-0' | '0-1' | '1/2-1/2'
 
 export type GameRecord = {
@@ -45,6 +45,7 @@ export type GameRecord = {
   sourceGameId?: string
   sourcePly?: number
   favorite?: boolean
+  collections?: string[]
   tags?: string[]
   notes?: string
 }

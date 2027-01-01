@@ -1,5 +1,6 @@
-import { buildPosition, gameOutcome, getPersonalPlayerColor } from './chess'
-import type { GameRecord } from './chess'
+import { Chess } from 'chess.js'
+import { buildPosition, gameOutcome, getPersonalPlayerColor, toUci } from './chess'
+import type { Color, GameRecord } from './chess'
 
 export interface OpeningEntry {
   eco: string
@@ -389,4 +390,207 @@ export function computeOpeningStats(games: readonly GameRecord[]): OpeningStatRo
     map.set(opening.eco, row)
   }
   return Array.from(map.values()).sort((a, b) => b.games - a.games)
+}
+
+/**
+ * Returns the canonical identity of a chess position (placement, side to move,
+ * castling rights, en passant target) so transpositions merge cleanly while
+ * positions differing in turn or castling rights remain distinct.
+ */
+export function canonicalPositionKey(fen: string): string {
+  const parts = fen.trim().split(/\s+/)
+  return parts.length >= 4 ? parts.slice(0, 4).join(' ') : fen.trim()
+}
+
+export interface ExplorerMoveStat {
+  san: string
+  uci: string
+  nextKey: string
+  games: number
+  wins: number
+  draws: number
+  losses: number
+  winRate: number
+  lowSample: boolean
+}
+
+export interface ExplorerPositionNode {
+  key: string
+  fen: string
+  games: number
+  wins: number
+  draws: number
+  losses: number
+  winRate: number
+  lowSample: boolean
+  gameIds: string[]
+  continuations: ExplorerMoveStat[]
+}
+
+export interface PersonalOpeningExplorerFilters {
+  color?: 'all' | Color
+  source?: 'all' | 'bot' | 'local' | 'imported'
+  days?: 7 | 30 | 90 | 'all'
+  now?: number
+  maxPlies?: number
+}
+
+export interface PersonalOpeningTree {
+  rootKey: string
+  includedGames: number
+  excludedGames: number
+  nodes: Map<string, ExplorerPositionNode>
+}
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+
+/**
+ * Builds a transposition-aware personal opening tree from completed personal games.
+ * Excludes unfinished, neutral, and isolated practice games by default.
+ */
+export function buildPersonalOpeningTree(
+  games: readonly GameRecord[],
+  filters: PersonalOpeningExplorerFilters = {},
+): PersonalOpeningTree {
+  const { color = 'all', source = 'all', days = 'all', now = Date.now(), maxPlies = 24 } = filters
+  const cutoff = days === 'all' ? 0 : now - days * 86_400_000
+  const nodes = new Map<
+    string,
+    {
+      fen: string
+      gameResults: Map<string, 'w' | 'd' | 'l'>
+      moves: Map<string, { san: string; uci: string; nextKey: string; gameResults: Map<string, 'w' | 'd' | 'l'> }>
+    }
+  >()
+  const rootKey = canonicalPositionKey(START_FEN)
+  nodes.set(rootKey, { fen: START_FEN, gameResults: new Map(), moves: new Map() })
+
+  let includedGames = 0
+  let excludedGames = 0
+
+  for (const game of games) {
+    if (game.startingFen || game.moves.length === 0 || game.isPractice) {
+      excludedGames += 1
+      continue
+    }
+    const userColor = getPersonalPlayerColor(game)
+    if (!userColor) {
+      excludedGames += 1
+      continue
+    }
+    if (color !== 'all' && userColor !== color) {
+      excludedGames += 1
+      continue
+    }
+    const isImported = Boolean(game.imported)
+    if (source === 'imported' && !isImported) {
+      excludedGames += 1
+      continue
+    }
+    if (source === 'bot' && (isImported || game.mode !== 'bot')) {
+      excludedGames += 1
+      continue
+    }
+    if (source === 'local' && (isImported || game.mode === 'bot')) {
+      excludedGames += 1
+      continue
+    }
+    const ts = Date.parse(game.updatedAt)
+    if (cutoff > 0 && Number.isFinite(ts) && ts < cutoff) {
+      excludedGames += 1
+      continue
+    }
+
+    const finalPos = buildPosition(game)
+    const outcome = gameOutcome(game, finalPos)
+    if (!outcome) {
+      excludedGames += 1
+      continue
+    }
+    const res: 'w' | 'd' | 'l' =
+      outcome.winner === null ? 'd' : outcome.winner === userColor ? 'w' : 'l'
+
+    includedGames += 1
+    const replay = new Chess()
+    const limit = Math.min(game.moves.length, maxPlies)
+    for (let ply = 0; ply < limit; ply += 1) {
+      const beforeFen = replay.fen()
+      const key = canonicalPositionKey(beforeFen)
+      let node = nodes.get(key)
+      if (!node) {
+        node = { fen: beforeFen, gameResults: new Map(), moves: new Map() }
+        nodes.set(key, node)
+      }
+      node.gameResults.set(game.id, res)
+
+      const applied = replay.move(game.moves[ply])
+      if (!applied) break
+      const afterFen = replay.fen()
+      const nextKey = canonicalPositionKey(afterFen)
+      const uci = toUci(game.moves[ply])
+      let moveEntry = node.moves.get(uci)
+      if (!moveEntry) {
+        moveEntry = { san: applied.san, uci, nextKey, gameResults: new Map() }
+        node.moves.set(uci, moveEntry)
+      }
+      moveEntry.gameResults.set(game.id, res)
+
+      if (!nodes.has(nextKey)) {
+        nodes.set(nextKey, { fen: afterFen, gameResults: new Map(), moves: new Map() })
+      }
+      nodes.get(nextKey)!.gameResults.set(game.id, res)
+    }
+  }
+
+  const outNodes = new Map<string, ExplorerPositionNode>()
+  for (const [key, raw] of nodes.entries()) {
+    let wins = 0
+    let draws = 0
+    let losses = 0
+    for (const r of raw.gameResults.values()) {
+      if (r === 'w') wins += 1
+      else if (r === 'd') draws += 1
+      else losses += 1
+    }
+    const total = wins + draws + losses
+    const continuations: ExplorerMoveStat[] = Array.from(raw.moves.values())
+      .map((m) => {
+        let mw = 0
+        let md = 0
+        let ml = 0
+        for (const r of m.gameResults.values()) {
+          if (r === 'w') mw += 1
+          else if (r === 'd') md += 1
+          else ml += 1
+        }
+        const mt = mw + md + ml
+        return {
+          san: m.san,
+          uci: m.uci,
+          nextKey: m.nextKey,
+          games: mt,
+          wins: mw,
+          draws: md,
+          losses: ml,
+          winRate: mt > 0 ? Math.round(((mw + md * 0.5) / mt) * 100) : 0,
+          lowSample: mt < 5,
+        }
+      })
+      .sort((a, b) => b.games - a.games || b.winRate - a.winRate)
+
+    outNodes.set(key, {
+      key,
+      fen: raw.fen,
+      games: total,
+      wins,
+      draws,
+      losses,
+      winRate: total > 0 ? Math.round(((wins + draws * 0.5) / total) * 100) : 0,
+      lowSample: total < 5,
+      gameIds: Array.from(raw.gameResults.keys()),
+      continuations,
+    })
+  }
+
+  return { rootKey, includedGames, excludedGames, nodes: outNodes }
 }

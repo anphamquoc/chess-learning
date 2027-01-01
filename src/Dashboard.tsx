@@ -5,11 +5,12 @@ import { loadCompletedEndgames, endgameExercises } from './endgames'
 import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
 import { IconPlay, IconPuzzle, IconReview, IconSparkles } from './Icons'
-import { buildAdaptiveDailyPlan } from './insights'
+import { buildAdaptiveDailyPlan, loadDailyPlanProgress, saveDailyPlanProgress } from './insights'
 import { chessLessons, loadCompletedLessons } from './lessons'
 import { loadMistakes } from './mistakes'
 import { loadCompletedPractice, practiceScenarios } from './practice'
 import { computeDailyPuzzleSummary, formatDailyGoalText } from './puzzleLifecycle'
+import { appStorage } from './remoteStorage'
 import { reviewSummary } from './reviewStats'
 import type { Language } from './settings'
 import { dailyGoal, getTrainingPlan, getTrainingStreak, loadAttempts, loadPuzzleRating } from './trainingData'
@@ -90,7 +91,12 @@ export function Dashboard({
       personalDueMistakes: due.filter((m) => m.source === 'review').length,
     }
   }, [])
-  const [planBudget, setPlanBudget] = useState<15 | 30 | 60>(30)
+  const [planProgress, setPlanProgress] = useState(() => loadDailyPlanProgress(appStorage))
+  const planBudget = planProgress.budgetMinutes
+  const updatePlanProgress = (next: typeof planProgress) => {
+    saveDailyPlanProgress(next, appStorage)
+    setPlanProgress(next)
+  }
   const dailyPlanBlocks = useMemo(
     () =>
       buildAdaptiveDailyPlan(planBudget, {
@@ -104,6 +110,14 @@ export function Dashboard({
       }),
     [dueMistakes, plan.solvedToday, plan.weaknesses, planBudget],
   )
+  const weeklySummary = useMemo(() => {
+    const cutoff = Date.now() - 7 * 86_400_000
+    const recentPersonal = games.filter((g) => {
+      const ts = Date.parse(g.updatedAt)
+      return !g.isPractice && Number.isFinite(ts) && ts >= cutoff && classifyPersonalGameResult(g) !== 'active' && classifyPersonalGameResult(g) !== 'neutral'
+    }).length
+    return { recentPersonal }
+  }, [games])
 
   const reviewed = useMemo(() => reviewSummary(), [])
   const recent = games.slice(0, 6)
@@ -215,13 +229,13 @@ export function Dashboard({
         <div className="panel-head">
           <h2 id="today-training-heading">{t(language, 'todayPlanTitle')}</h2>
           <div className="tab-bar" role="group" aria-label={language === 'vi' ? 'Thời lượng luyện tập' : 'Session budget'}>
-            {([15, 30, 60] as const).map((mins) => (
+            {([10, 20, 30, 60] as const).map((mins) => (
               <button
                 key={mins}
                 type="button"
                 className="tab-btn"
                 aria-selected={planBudget === mins}
-                onClick={() => setPlanBudget(mins)}
+                onClick={() => updatePlanProgress({ ...planProgress, budgetMinutes: mins })}
               >
                 {mins}{language === 'vi' ? 'p' : 'm'}
               </button>
@@ -243,18 +257,53 @@ export function Dashboard({
                 : 'Daily goal counts unique puzzles solved today (repeats stay in attempt history).'}
             </span>
             <ul className="list-stack">
-              {dailyPlanBlocks.map((block) => (
-                <li key={block.id} className="kv-row" style={{ gap: '0.75rem', alignItems: 'center' }}>
+              {dailyPlanBlocks.map((block) => {
+                const isDone = planProgress.completedIds.includes(block.id)
+                const isSkipped = planProgress.skippedIds.includes(block.id)
+                return (
+                <li key={block.id} className="kv-row" style={{ gap: '0.75rem', alignItems: 'center', opacity: isSkipped ? 0.6 : 1 }}>
                   <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    <strong style={{ fontSize: '0.85rem' }}>
+                    <strong style={{ fontSize: '0.85rem', textDecoration: isDone ? 'line-through' : undefined }}>
                       {language === 'vi' ? block.titleVi : block.titleEn}
                     </strong>
                     <span className="subtle-text" style={{ fontSize: '0.75rem' }}>
                       {language === 'vi' ? block.reasonVi : block.reasonEn}
                     </span>
                   </div>
-                  <div className="header-actions">
+                  <div className="header-actions" style={{ flexWrap: 'wrap' }}>
                     <span className="subtle-text mono">{block.minutes}{language === 'vi' ? 'p' : 'm'}</span>
+                    <button
+                      type="button"
+                      className={isDone ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
+                      aria-pressed={isDone}
+                      onClick={() =>
+                        updatePlanProgress({
+                          ...planProgress,
+                          completedIds: isDone
+                            ? planProgress.completedIds.filter((id) => id !== block.id)
+                            : [...planProgress.completedIds.filter((id) => id !== block.id), block.id],
+                          skippedIds: planProgress.skippedIds.filter((id) => id !== block.id),
+                        })
+                      }
+                    >
+                      {isDone ? (language === 'vi' ? 'Đã xong' : 'Done') : (language === 'vi' ? 'Xong' : 'Mark done')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-pressed={isSkipped}
+                      onClick={() =>
+                        updatePlanProgress({
+                          ...planProgress,
+                          skippedIds: isSkipped
+                            ? planProgress.skippedIds.filter((id) => id !== block.id)
+                            : [...planProgress.skippedIds.filter((id) => id !== block.id), block.id],
+                          completedIds: planProgress.completedIds.filter((id) => id !== block.id),
+                        })
+                      }
+                    >
+                      {isSkipped ? (language === 'vi' ? 'Đã bỏ qua' : 'Skipped') : (language === 'vi' ? 'Bỏ qua' : 'Skip')}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -268,8 +317,14 @@ export function Dashboard({
                     </button>
                   </div>
                 </li>
-              ))}
+                )
+              })}
             </ul>
+            <div className="subtle-text" style={{ fontSize: '0.73rem' }}>
+              {language === 'vi'
+                ? `Báo cáo 7 ngày: ${weeklySummary.recentPersonal} ván cá nhân hoàn thành · ${planProgress.completedIds.length}/${dailyPlanBlocks.length} mục xong hôm nay${planProgress.skippedIds.length > 0 ? ` · ${planProgress.skippedIds.length} bỏ qua` : ''}.`
+                : `7-day report: ${weeklySummary.recentPersonal} personal games completed · ${planProgress.completedIds.length}/${dailyPlanBlocks.length} blocks done today${planProgress.skippedIds.length > 0 ? ` · ${planProgress.skippedIds.length} skipped` : ''}.`}
+            </div>
           </div>
         </div>
       </section>

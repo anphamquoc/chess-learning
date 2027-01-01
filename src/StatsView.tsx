@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { computeAdvancedStats, computeSkillMap } from './advancedStats'
 import { computeBotStats } from './bots'
 import { buildPosition, gameOutcome, getPersonalPlayerColor } from './chess'
-import type { GameRecord } from './chess'
+import type { Color, GameRecord } from './chess'
 import { endgameExercises, loadCompletedEndgames } from './endgames'
 import { t } from './i18n'
 import { computeSkillProfile } from './insights'
@@ -34,6 +35,9 @@ export function StatsView({
 }) {
   const [puzzlePool, setPuzzlePool] = useState<PackPuzzle[]>([])
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [advDays, setAdvDays] = useState<7 | 30 | 90 | 'all'>(30)
+  const [advColor, setAdvColor] = useState<'all' | Color>('all')
+  const [advSource, setAdvSource] = useState<'all' | 'bot' | 'local' | 'imported'>('all')
 
   const loadInventory = useCallback(() => {
     setCatalogStatus('loading')
@@ -146,6 +150,11 @@ export function StatsView({
   }, [games])
 
   const botStats = useMemo(() => computeBotStats(games), [games])
+  const advancedStats = useMemo(
+    () => computeAdvancedStats(games, { days: advDays, color: advColor, source: advSource }),
+    [advColor, advDays, advSource, games],
+  )
+  const skillMap = useMemo(() => computeSkillMap(), [])
 
   const skillProfile = useMemo(() => {
     let gamesCompleted = 0
@@ -318,6 +327,145 @@ export function StatsView({
           </div>
         </section>
       </div>
+
+      <section className="panel" aria-labelledby="advanced-stats-heading">
+        <div className="panel-head">
+          <h2 id="advanced-stats-heading">
+            {language === 'vi' ? 'Thống kê nâng cao cá nhân' : 'Advanced Personal Stats'}
+          </h2>
+          <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+              aria-label={language === 'vi' ? 'Khoảng thời gian' : 'Time period'}
+              value={advDays}
+              onChange={(e) => setAdvDays(e.target.value === 'all' ? 'all' : (Number(e.target.value) as 7 | 30 | 90))}
+            >
+              <option value={7}>{language === 'vi' ? '7 ngày' : '7 days'}</option>
+              <option value={30}>{language === 'vi' ? '30 ngày' : '30 days'}</option>
+              <option value={90}>{language === 'vi' ? '90 ngày' : '90 days'}</option>
+              <option value="all">{language === 'vi' ? 'Tất cả' : 'All time'}</option>
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+              aria-label={language === 'vi' ? 'Lọc màu cờ' : 'Color filter'}
+              value={advColor}
+              onChange={(e) => setAdvColor(e.target.value as 'all' | Color)}
+            >
+              <option value="all">{language === 'vi' ? 'Màu: Cả hai' : 'Color: Both'}</option>
+              <option value="w">{t(language, 'white')}</option>
+              <option value="b">{t(language, 'black')}</option>
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: '2rem', fontSize: '0.75rem' }}
+              aria-label={language === 'vi' ? 'Lọc nguồn ván' : 'Source filter'}
+              value={advSource}
+              onChange={(e) => setAdvSource(e.target.value as 'all' | 'bot' | 'local' | 'imported')}
+            >
+              <option value="all">{language === 'vi' ? 'Nguồn: Tất cả' : 'Source: All'}</option>
+              <option value="bot">Bot</option>
+              <option value="local">Local</option>
+              <option value="imported">Import</option>
+            </select>
+          </div>
+        </div>
+        <div className="panel-body">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.6rem' }}>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Ván cá nhân (n)' : 'Personal games (n)'}</span>
+              <strong className="mono">{advancedStats.includedGames}</strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {advancedStats.wins}W/{advancedStats.draws}D/{advancedStats.losses}L
+                {advancedStats.winRatePct !== null ? ` (${advancedStats.winRatePct}%)` : ''}
+                {advancedStats.previousPeriodWinRatePct !== null
+                  ? language === 'vi'
+                    ? ` · kỳ trước: ${advancedStats.previousPeriodWinRatePct}%`
+                    : ` · prev: ${advancedStats.previousPeriodWinRatePct}%`
+                  : ''}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Độ chính xác TB / Trung vị' : 'Mean / Median acc.'}</span>
+              <strong className="mono">
+                {advancedStats.meanAccuracyPct !== null ? `${advancedStats.meanAccuracyPct}%` : '—'} /{' '}
+                {advancedStats.medianAccuracyPct !== null ? `${advancedStats.medianAccuracyPct}%` : '—'}
+              </strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {advancedStats.analyzedUserPlies} {language === 'vi' ? 'nước đã phân tích' : 'analyzed plies'}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Lỗi / 100 nước' : 'Errors / 100 plies'}</span>
+              <strong className="mono">
+                {advancedStats.mistakesPer100Plies !== null ? advancedStats.mistakesPer100Plies : 'N/A'}
+              </strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {language === 'vi'
+                  ? `Blunder: ${advancedStats.blundersPer100Plies ?? 'N/A'} · Bỏ lỡ thắng: ${advancedStats.missedWins}`
+                  : `Blunders: ${advancedStats.blundersPer100Plies ?? 'N/A'} · Missed wins: ${advancedStats.missedWins}`}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">{language === 'vi' ? 'Quản lý thời gian' : 'Time management'}</span>
+              <strong className="mono">N/A</strong>
+              <span className="subtle-text" style={{ fontSize: '0.7rem' }}>
+                {language === 'vi'
+                  ? 'Chưa có dữ liệu đồng hồ từng nước'
+                  : 'No per-move clock telemetry yet'}
+              </span>
+            </div>
+          </div>
+          <div className="subtle-text" style={{ fontSize: '0.72rem' }}>
+            {language === 'vi'
+              ? `Đã loại trừ khỏi mẫu số: ${advancedStats.excludedNeutral} trung lập · ${advancedStats.excludedUnfinished} đang chơi · ${advancedStats.excludedPractice} luyện tập.${
+                  Object.keys(advancedStats.depthBreakdown).length > 0
+                    ? ` Độ sâu: ${Object.entries(advancedStats.depthBreakdown).map(([k, v]) => `${k} (${v})`).join(', ')}.`
+                    : ''
+                }`
+              : `Excluded from denominator: ${advancedStats.excludedNeutral} neutral · ${advancedStats.excludedUnfinished} active · ${advancedStats.excludedPractice} practice.${
+                  Object.keys(advancedStats.depthBreakdown).length > 0
+                    ? ` Depths: ${Object.entries(advancedStats.depthBreakdown).map(([k, v]) => `${k} (${v})`).join(', ')}.`
+                    : ''
+                }`}
+          </div>
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="skill-map-heading">
+        <div className="panel-head">
+          <h2 id="skill-map-heading">
+            {language === 'vi' ? 'Bản đồ kỹ năng (dựa trên bằng chứng)' : 'Evidence-Based Skill Map'}
+          </h2>
+        </div>
+        <div className="panel-body">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.6rem' }}>
+            {skillMap.map((entry) => (
+              <div key={entry.id} className="stat-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem' }}>
+                  <span className="stat-label">{language === 'vi' ? entry.labelVi : entry.labelEn}</span>
+                  <strong className="mono">{entry.score !== null ? `${entry.score}%` : '—'}</strong>
+                </div>
+                <span className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                  {entry.status === 'insufficient'
+                    ? language === 'vi'
+                      ? `Chưa đủ mẫu (${entry.sampleCount}/${entry.minSample})`
+                      : `Insufficient data (${entry.sampleCount}/${entry.minSample})`
+                    : language === 'vi'
+                      ? entry.detailVi
+                      : entry.detailEn}
+                </span>
+                {entry.dueDrills > 0 && (
+                  <span className="subtle-text mono" style={{ fontSize: '0.68rem' }}>
+                    {language === 'vi' ? `${entry.dueDrills} bài gợi ý` : `${entry.dueDrills} suggested`}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
       <section className="panel">
         <div className="panel-head">

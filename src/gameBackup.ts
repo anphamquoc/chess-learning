@@ -72,6 +72,7 @@ function normalizeGame(value: unknown): GameRecord {
   if (
     raw.playVariant === 'standard' ||
     raw.playVariant === 'coach' ||
+    raw.playVariant === 'test' ||
     raw.playVariant === 'opening' ||
     raw.playVariant === 'adaptive' ||
     raw.playVariant === 'handicap' ||
@@ -120,6 +121,20 @@ function normalizeGame(value: unknown): GameRecord {
     if (Object.keys(cleanHeaders).length > 0) record.pgnHeaders = cleanHeaders
   }
   if (raw.favorite === true) record.favorite = true
+  if (raw.isPractice === true) record.isPractice = true
+  if (raw.practiceGoal === 'win' || raw.practiceGoal === 'draw' || raw.practiceGoal === 'best') {
+    record.practiceGoal = raw.practiceGoal
+  }
+  if (typeof raw.sourceGameId === 'string' && raw.sourceGameId.length <= 64) {
+    record.sourceGameId = raw.sourceGameId
+  }
+  if (typeof raw.sourcePly === 'number' && Number.isInteger(raw.sourcePly) && raw.sourcePly >= 0 && raw.sourcePly <= maxMoves) {
+    record.sourcePly = raw.sourcePly
+  }
+  if (Array.isArray(raw.collections)) {
+    const clean = raw.collections.filter((item): item is string => typeof item === 'string' && item.length <= 40).slice(0, 12)
+    if (clean.length) record.collections = clean
+  }
   if (Array.isArray(raw.tags)) {
     const clean = raw.tags.filter((item): item is string => typeof item === 'string' && item.length <= 40).slice(0, 12)
     if (clean.length) record.tags = clean

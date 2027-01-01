@@ -23,6 +23,7 @@ import {
   IconX,
 } from './Icons'
 import { loadMistakes, upsertMistake } from './mistakes'
+import { saveNote } from './notebook'
 import { pinPersonalPuzzle } from './puzzleStore'
 import { detectOpening } from './openings'
 import {
@@ -1422,6 +1423,31 @@ export function Review({
               >
                 <IconPlay size={14} />
                 {lang === 'vi' ? 'Luyện từ thế này' : 'Practice from here'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  const curFen = mode === 'sandbox' ? sandboxPos.fen() : position.fen()
+                  const attr = getMoveAttribution(startMeta, ply)
+                  saveNote({
+                    id: `bm-${Date.now().toString(36)}`,
+                    title:
+                      mode === 'review' && notation[ply]
+                        ? `${gameDisplayLabel} · ${attr.moveNumber}.${attr.color === 'b' ? '..' : ''}${notation[ply]}`
+                        : lang === 'vi'
+                          ? 'Thế cờ đã lưu'
+                          : 'Saved position',
+                    body: lang === 'vi' ? `Bookmark từ màn Phân tích (${gameDisplayLabel}).` : `Bookmarked from Review (${gameDisplayLabel}).`,
+                    fen: curFen,
+                    tags: ['bookmark'],
+                    favorite: false,
+                    updatedAt: Date.now(),
+                  })
+                  setSavedPersonalMsg(lang === 'vi' ? 'Đã lưu bookmark thế cờ vào Sổ tay.' : 'Position bookmarked to Notebook.')
+                }}
+              >
+                {lang === 'vi' ? 'Bookmark thế cờ' : 'Bookmark FEN'}
               </button>
               <button
                 type="button"

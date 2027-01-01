@@ -352,6 +352,11 @@ export function PlayView({
                 )}
               </>
             )}
+            {game.playVariant === 'test' && (
+              <span className="badge badge-draw" style={{ marginInlineEnd: '0.4rem' }}>
+                {lang === 'vi' ? 'Thi đấu (không gợi ý)' : 'Test mode (no help)'}
+              </span>
+            )}
             {game.mode === 'bot'
               ? `${t(lang, 'opponentBot')}${game.botElo ? ` ~${game.botElo}` : ''} · ${
                   humanColor === 'w' ? t(lang, 'sideWhite') : t(lang, 'sideBlack')
@@ -476,6 +481,7 @@ export function PlayView({
                 [
                   ['standard', 'modeStandard'],
                   ['coach', 'modeCoach'],
+                  ['test', null],
                   ['opening', 'modeOpening'],
                   ['adaptive', 'modeAdaptive'],
                   ['handicap', 'modeHandicap'],
@@ -490,7 +496,7 @@ export function PlayView({
                   aria-pressed={setupMode === id}
                   onClick={() => setSetupMode(id)}
                 >
-                  {t(lang, key)}
+                  {key ? t(lang, key) : lang === 'vi' ? 'Thi đấu (không hỗ trợ)' : 'Test (no help)'}
                 </button>
               ))}
             </div>
@@ -747,14 +753,18 @@ export function PlayView({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={loading || game.moves.length === 0 || (botTurn && !isOver)}
+              disabled={loading || game.moves.length === 0 || (botTurn && !isOver) || game.playVariant === 'test'}
               onClick={onUndo}
               title={
-                game.mode === 'bot'
+                game.playVariant === 'test'
                   ? lang === 'vi'
-                    ? 'Đi lại (rút cả nước bạn và phản hồi của bot)'
-                    : 'Undo (reverts both your move and the bot reply)'
-                  : t(lang, 'undoMove')
+                    ? 'Chế độ thi đấu tắt Đi lại (hãy đầu hàng hoặc bắt đầu ván mới)'
+                    : 'Undo is disabled in Test mode'
+                  : game.mode === 'bot'
+                    ? lang === 'vi'
+                      ? 'Đi lại (rút cả nước bạn và phản hồi của bot)'
+                      : 'Undo (reverts both your move and the bot reply)'
+                    : t(lang, 'undoMove')
               }
             >
               <IconUndo size={15} />
@@ -763,9 +773,15 @@ export function PlayView({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={loading || isOver || replayPly !== null || botTurn || hintBusy}
+              disabled={loading || isOver || replayPly !== null || botTurn || hintBusy || game.playVariant === 'test'}
               onClick={() => void handleHint()}
-              title={t(lang, 'hint')}
+              title={
+                game.playVariant === 'test'
+                  ? lang === 'vi'
+                    ? 'Chế độ thi đấu không cho phép gợi ý engine'
+                    : 'Hints are disabled in Test mode'
+                  : t(lang, 'hint')
+              }
             >
               <IconHint size={15} />
               {hintBusy ? t(lang, 'hintLoading') : t(lang, 'hint')}

@@ -120,7 +120,7 @@ export interface DailyPlanContext {
  * Deterministic rule-based daily training planner respecting the chosen time budget.
  */
 export function buildAdaptiveDailyPlan(
-  budgetMinutes: 15 | 30 | 60,
+  budgetMinutes: 10 | 15 | 20 | 30 | 60,
   ctx: DailyPlanContext,
 ): PlanBlock[] {
   const blocks: PlanBlock[] = []
@@ -136,7 +136,7 @@ export function buildAdaptiveDailyPlan(
   if (ctx.dueMistakes > 0) {
     push({
       id: 'srs',
-      minutes: budgetMinutes === 15 ? 5 : 10,
+      minutes: budgetMinutes <= 20 ? 5 : 10,
       target: 'study',
       titleVi: `Ôn SRS (${ctx.dueMistakes} lỗi đến hạn)`,
       titleEn: `SRS Review (${ctx.dueMistakes} due)`,
@@ -148,7 +148,7 @@ export function buildAdaptiveDailyPlan(
   const gap = Math.max(0, ctx.dailyGoal - ctx.solvedToday)
   push({
     id: 'puzzles',
-    minutes: budgetMinutes === 15 ? 10 : budgetMinutes === 30 ? 10 : 15,
+    minutes: budgetMinutes <= 10 ? 5 : budgetMinutes <= 20 ? 5 : budgetMinutes === 30 ? 10 : 15,
     target: 'training',
     titleVi: ctx.weakestTheme ? `Câu đố: ${ctx.weakestTheme}` : 'Câu đố chiến thuật',
     titleEn: ctx.weakestTheme ? `Puzzles: ${ctx.weakestTheme}` : 'Tactical puzzles',
@@ -201,4 +201,59 @@ export function buildAdaptiveDailyPlan(
   }
 
   return blocks
+}
+
+export interface DailyPlanProgress {
+  date: string
+  budgetMinutes: 10 | 20 | 30 | 60
+  completedIds: string[]
+  skippedIds: string[]
+}
+
+export const DAILY_PLAN_KEY = 'gambit-daily-plan:v1'
+
+export function localDateKey(now = new Date()): string {
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+export function loadDailyPlanProgress(storage: Storage, now = new Date()): DailyPlanProgress {
+  const today = localDateKey(now)
+  const fallback: DailyPlanProgress = {
+    date: today,
+    budgetMinutes: 20,
+    completedIds: [],
+    skippedIds: [],
+  }
+  try {
+    const raw = storage.getItem(DAILY_PLAN_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<DailyPlanProgress>
+    if (parsed.date !== today) return fallback
+    const budget =
+      parsed.budgetMinutes === 10 ||
+      parsed.budgetMinutes === 20 ||
+      parsed.budgetMinutes === 30 ||
+      parsed.budgetMinutes === 60
+        ? parsed.budgetMinutes
+        : 20
+    return {
+      date: today,
+      budgetMinutes: budget,
+      completedIds: Array.isArray(parsed.completedIds) ? parsed.completedIds.filter((x): x is string => typeof x === 'string') : [],
+      skippedIds: Array.isArray(parsed.skippedIds) ? parsed.skippedIds.filter((x): x is string => typeof x === 'string') : [],
+    }
+  } catch {
+    return fallback
+  }
+}
+
+export function saveDailyPlanProgress(progress: DailyPlanProgress, storage: Storage): void {
+  try {
+    storage.setItem(DAILY_PLAN_KEY, JSON.stringify(progress))
+  } catch {
+    // Ignore storage errors.
+  }
 }

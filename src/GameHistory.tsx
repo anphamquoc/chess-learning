@@ -6,9 +6,18 @@ import { t, translateReason } from './i18n'
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconReview, IconSearch, IconTrash } from './Icons'
 import { countMistakesForGame } from './mistakes'
 import { detectOpening } from './openings'
+import { fetchChessComPublicGames, previewBulkPgnImport } from './pgnBatch'
+import type { BulkPgnPreviewResult } from './pgnBatch'
 import type { Language } from './settings'
 
 const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+const COLLECTION_PRESETS: Array<{ id: string; vi: string; en: string }> = [
+  { id: 'review-later', vi: 'Xem lại sau', en: 'Review later' },
+  { id: 'best-games', vi: 'Ván hay nhất', en: 'My best games' },
+  { id: 'opening-traps', vi: 'Bẫy khai cuộc', en: 'Opening traps' },
+  { id: 'lost-endgames', vi: 'Tàn cuộc thua', en: 'Lost endgames' },
+]
 
 type ResultFilter = 'all' | 'win' | 'draw' | 'loss' | 'neutral' | 'active' | 'fav'
 type ModeFilter = 'all' | 'bot' | 'local' | 'practice'
@@ -38,13 +47,19 @@ export function GameHistory({
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showImport, setShowImport] = useState(false)
+  const [importTab, setImportTab] = useState<'single' | 'bulk' | 'chesscom'>('single')
   const [pgnText, setPgnText] = useState('')
   const [importColor, setImportColor] = useState<'' | Color>('')
+  const [bulkPreview, setBulkPreview] = useState<BulkPgnPreviewResult | null>(null)
+  const [chessComUser, setChessComUser] = useState('')
+  const [chessComBusy, setChessComBusy] = useState(false)
   const [importMsg, setImportMsg] = useState('')
   const [importErr, setImportErr] = useState('')
+  const [collectionFilter, setCollectionFilter] = useState<string>('all')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftTags, setDraftTags] = useState('')
   const [draftNotes, setDraftNotes] = useState('')
+  const [draftCollections, setDraftCollections] = useState<string[]>([])
   const backupMeta = useMemo(() => loadLastGameBackupMeta(), [])
 
   const openingMap = useMemo(() => {
@@ -63,6 +78,7 @@ export function GameHistory({
       if (modeFilter === 'bot' && (entry.mode !== 'bot' || entry.isPractice)) return false
       if (modeFilter === 'local' && entry.mode === 'bot') return false
       if (modeFilter === 'practice' && !entry.isPractice) return false
+      if (collectionFilter !== 'all' && !(entry.collections ?? []).includes(collectionFilter)) return false
       if (resultFilter === 'fav' && !entry.favorite) return false
       const cls = classifyPersonalGameResult(entry)
       if (resultFilter !== 'all' && resultFilter !== 'fav' && cls !== resultFilter) return false
@@ -84,7 +100,7 @@ export function GameHistory({
         .toLowerCase()
       return text.includes(normalized)
     })
-  }, [games, language, modeFilter, openingMap, query, resultFilter])
+  }, [collectionFilter, games, language, modeFilter, openingMap, query, resultFilter])
 
   async function copyPgn(entry: GameRecord) {
     try {
@@ -151,34 +167,153 @@ export function GameHistory({
       {showImport && (
         <section className="panel">
           <div className="panel-body">
-            <textarea
-              className="textarea mono"
-              rows={5}
-              placeholder={t(language, 'importPgnPlaceholder')}
-              value={pgnText}
-              onChange={(e) => setPgnText(e.target.value)}
-            />
-            <label className="field" style={{ maxWidth: '24rem' }}>
-              {language === 'vi' ? 'Màu của bạn (tùy chọn)' : 'Your side (optional)'}
-              <select
-                className="select"
-                value={importColor}
-                onChange={(e) => setImportColor(e.target.value as '' | Color)}
-              >
-                <option value="">
-                  {language === 'vi'
-                    ? 'Trung lập / Phân tích (không tính tỷ lệ thắng cá nhân)'
-                    : 'Neutral / Analysis (excluded from personal win rate)'}
-                </option>
-                <option value="w">{language === 'vi' ? 'Trắng' : 'White'}</option>
-                <option value="b">{language === 'vi' ? 'Đen' : 'Black'}</option>
-              </select>
-            </label>
-            {importErr && <p className="status-alert">{importErr}</p>}
-            <div className="header-actions">
-              <button type="button" className="btn btn-primary btn-sm" disabled={!pgnText.trim()} onClick={handleImport}>
-                {t(language, 'importPgnBtn')}
+            <div className="tab-bar" role="tablist" aria-label={language === 'vi' ? 'Chế độ nhập PGN' : 'Import mode'}>
+              <button type="button" role="tab" className="tab-btn" aria-selected={importTab === 'single'} onClick={() => setImportTab('single')}>
+                {language === 'vi' ? '1 ván PGN' : 'Single PGN'}
               </button>
+              <button type="button" role="tab" className="tab-btn" aria-selected={importTab === 'bulk'} onClick={() => setImportTab('bulk')}>
+                {language === 'vi' ? 'Hàng loạt (Preview)' : 'Bulk (Preview)'}
+              </button>
+              <button type="button" role="tab" className="tab-btn" aria-selected={importTab === 'chesscom'} onClick={() => setImportTab('chesscom')}>
+                {language === 'vi' ? 'Chess.com (công khai)' : 'Chess.com (public)'}
+              </button>
+            </div>
+
+            {importTab === 'chesscom' && (
+              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: '18rem' }}
+                  placeholder={language === 'vi' ? 'Username Chess.com công khai…' : 'Public Chess.com username…'}
+                  value={chessComUser}
+                  onChange={(e) => setChessComUser(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={chessComBusy || !chessComUser.trim()}
+                  onClick={() => {
+                    setChessComBusy(true)
+                    setImportErr('')
+                    void fetchChessComPublicGames(chessComUser, language)
+                      .then((res) => {
+                        if (!res.ok || !res.pgn) {
+                          setImportErr(res.error ?? 'Error')
+                          return
+                        }
+                        setPgnText(res.pgn)
+                        setBulkPreview(previewBulkPgnImport(res.pgn, games, language, importColor || undefined))
+                        setImportTab('bulk')
+                        setImportMsg(
+                          language === 'vi'
+                            ? `Đã tải ${res.count ?? 0} ván công khai mới nhất — kiểm tra preview rồi xác nhận nhập.`
+                            : `Loaded ${res.count ?? 0} latest public games — review preview before importing.`,
+                        )
+                      })
+                      .finally(() => setChessComBusy(false))
+                  }}
+                >
+                  {chessComBusy ? (language === 'vi' ? 'Đang tải…' : 'Loading…') : (language === 'vi' ? 'Tải tháng gần nhất' : 'Fetch latest month')}
+                </button>
+                <span className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                  {language === 'vi'
+                    ? 'Chỉ đọc ván đã kết thúc công khai qua PubAPI chính thức, không cần mật khẩu.'
+                    : 'Read-only finished public games via official PubAPI; no password required.'}
+                </span>
+              </div>
+            )}
+
+            {importTab !== 'chesscom' && (
+              <>
+                <textarea
+                  className="textarea mono"
+                  rows={5}
+                  placeholder={t(language, 'importPgnPlaceholder')}
+                  value={pgnText}
+                  onChange={(e) => {
+                    setPgnText(e.target.value)
+                    if (bulkPreview) setBulkPreview(null)
+                  }}
+                />
+                <label className="field" style={{ maxWidth: '24rem' }}>
+                  {language === 'vi' ? 'Màu của bạn (tùy chọn)' : 'Your side (optional)'}
+                  <select
+                    className="select"
+                    value={importColor}
+                    onChange={(e) => {
+                      setImportColor(e.target.value as '' | Color)
+                      if (bulkPreview) setBulkPreview(null)
+                    }}
+                  >
+                    <option value="">
+                      {language === 'vi'
+                        ? 'Trung lập / Phân tích (không tính tỷ lệ thắng cá nhân)'
+                        : 'Neutral / Analysis (excluded from personal win rate)'}
+                    </option>
+                    <option value="w">{language === 'vi' ? 'Trắng' : 'White'}</option>
+                    <option value="b">{language === 'vi' ? 'Đen' : 'Black'}</option>
+                  </select>
+                </label>
+              </>
+            )}
+
+            {bulkPreview && (
+              <div className="coach-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.8rem' }}>
+                <strong>
+                  {language === 'vi'
+                    ? `Xem trước: ${bulkPreview.valid.length} hợp lệ · ${bulkPreview.duplicateCount} trùng · ${bulkPreview.invalid.length} lỗi (tổng ${bulkPreview.total})`
+                    : `Preview: ${bulkPreview.valid.length} valid · ${bulkPreview.duplicateCount} duplicates · ${bulkPreview.invalid.length} invalid (total ${bulkPreview.total})`}
+                </strong>
+                {bulkPreview.invalid.length > 0 && (
+                  <span className="status-alert" style={{ fontSize: '0.74rem' }}>
+                    {bulkPreview.invalid.slice(0, 3).map((item) => `#${item.index}: ${item.reason}`).join(' | ')}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {importErr && <p className="status-alert">{importErr}</p>}
+            <div className="header-actions" style={{ flexWrap: 'wrap' }}>
+              {importTab === 'single' ? (
+                <button type="button" className="btn btn-primary btn-sm" disabled={!pgnText.trim()} onClick={handleImport}>
+                  {t(language, 'importPgnBtn')}
+                </button>
+              ) : importTab === 'bulk' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!pgnText.trim()}
+                    onClick={() => {
+                      setImportErr('')
+                      setBulkPreview(previewBulkPgnImport(pgnText, games, language, importColor || undefined))
+                    }}
+                  >
+                    {language === 'vi' ? 'Kiểm tra & Xem trước' : 'Preview batch'}
+                  </button>
+                  {bulkPreview && bulkPreview.valid.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        for (const rec of bulkPreview.valid) onImportGame(rec)
+                        setImportMsg(
+                          language === 'vi'
+                            ? `Đã nhập ${bulkPreview.valid.length} ván hợp lệ.`
+                            : `Imported ${bulkPreview.valid.length} valid games.`,
+                        )
+                        setBulkPreview(null)
+                        setPgnText('')
+                        setShowImport(false)
+                      }}
+                    >
+                      {language === 'vi'
+                        ? `Xác nhận nhập ${bulkPreview.valid.length} ván hợp lệ`
+                        : `Confirm import (${bulkPreview.valid.length})`}
+                    </button>
+                  )}
+                </>
+              ) : null}
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowImport(false)}>
                 {t(language, 'cancel')}
               </button>
@@ -233,6 +368,18 @@ export function GameHistory({
           <option value="bot">{t(language, 'filterBot')}</option>
           <option value="local">{t(language, 'filterLocal')}</option>
           <option value="practice">{language === 'vi' ? 'Luyện tập' : 'Practice'}</option>
+        </select>
+        <select
+          className="select"
+          style={{ width: 'auto', minWidth: '150px' }}
+          value={collectionFilter}
+          onChange={(e) => setCollectionFilter(e.target.value)}
+          aria-label={language === 'vi' ? 'Bộ sưu tập' : 'Collection filter'}
+        >
+          <option value="all">{language === 'vi' ? 'Bộ sưu tập: Tất cả' : 'Collection: All'}</option>
+          {COLLECTION_PRESETS.map((c) => (
+            <option key={c.id} value={c.id}>{language === 'vi' ? c.vi : c.en}</option>
+          ))}
         </select>
       </div>
 
@@ -318,6 +465,7 @@ export function GameHistory({
                             setEditingId(entry.id)
                             setDraftTags((entry.tags ?? []).join(', '))
                             setDraftNotes(entry.notes ?? '')
+                            setDraftCollections(entry.collections ?? [])
                           }
                         }}
                       >
@@ -396,6 +544,26 @@ export function GameHistory({
                   </div>
                   {isEditing && (
                     <div className="panel-body" style={{ background: 'var(--bg-canvas)' }}>
+                      <div className="chip-row" role="group" aria-label={language === 'vi' ? 'Bộ sưu tập của ván này' : 'Collections for this game'}>
+                        {COLLECTION_PRESETS.map((c) => {
+                          const on = draftCollections.includes(c.id)
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              className="chip"
+                              aria-pressed={on}
+                              onClick={() =>
+                                setDraftCollections((prev) =>
+                                  on ? prev.filter((id) => id !== c.id) : [...prev, c.id],
+                                )
+                              }
+                            >
+                              {language === 'vi' ? c.vi : c.en}
+                            </button>
+                          )
+                        })}
+                      </div>
                       <input
                         className="input"
                         placeholder={t(language, 'tagsLabel')}
@@ -417,6 +585,7 @@ export function GameHistory({
                             onUpdateGameMeta({
                               ...entry,
                               tags: draftTags.split(',').map((s) => s.trim()).filter(Boolean),
+                              collections: draftCollections,
                               notes: draftNotes,
                               updatedAt: new Date().toISOString(),
                             })
