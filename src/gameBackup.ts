@@ -72,6 +72,7 @@ function normalizeGame(value: unknown): GameRecord {
   if (
     raw.playVariant === 'standard' ||
     raw.playVariant === 'coach' ||
+    raw.playVariant === 'guided' ||
     raw.playVariant === 'test' ||
     raw.playVariant === 'opening' ||
     raw.playVariant === 'adaptive' ||
@@ -79,6 +80,26 @@ function normalizeGame(value: unknown): GameRecord {
     raw.playVariant === 'eve'
   )
     record.playVariant = raw.playVariant
+  const guidedCfg = object(raw.guidedConfig)
+  if (guidedCfg) {
+    const freq = guidedCfg.feedbackFrequency
+    const detail = guidedCfg.detailLevel
+    if (
+      (freq === 'every' || freq === 'mistakes' || freq === 'manual') &&
+      (detail === 'basic' || detail === 'detailed' || detail === 'self')
+    ) {
+      record.guidedConfig = {
+        feedbackFrequency: freq,
+        detailLevel: detail,
+        ...(typeof guidedCfg.showEvalAfterFeedback === 'boolean' && {
+          showEvalAfterFeedback: guidedCfg.showEvalAfterFeedback,
+        }),
+        ...(typeof guidedCfg.autoAddMistakesToSrs === 'boolean' && {
+          autoAddMistakesToSrs: guidedCfg.autoAddMistakesToSrs,
+        }),
+      }
+    }
+  }
   if (typeof raw.botId === 'string' && raw.botId.length <= 32) record.botId = raw.botId
   if (typeof raw.eveBotWhiteId === 'string' && raw.eveBotWhiteId.length <= 32)
     record.eveBotWhiteId = raw.eveBotWhiteId

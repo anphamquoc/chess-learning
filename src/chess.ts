@@ -14,7 +14,15 @@ export type MoveInput = {
   promotion?: Promotion
 }
 
-export type PlayVariant = 'standard' | 'coach' | 'test' | 'opening' | 'adaptive' | 'handicap' | 'eve'
+export type PlayVariant = 'standard' | 'coach' | 'guided' | 'test' | 'opening' | 'adaptive' | 'handicap' | 'eve'
+export type GuidedFeedbackFrequency = 'every' | 'mistakes' | 'manual'
+export type GuidedDetailLevel = 'basic' | 'detailed' | 'self'
+export type GuidedConfig = {
+  feedbackFrequency: GuidedFeedbackFrequency
+  detailLevel: GuidedDetailLevel
+  showEvalAfterFeedback?: boolean
+  autoAddMistakesToSrs?: boolean
+}
 export type PgnResult = '1-0' | '0-1' | '1/2-1/2'
 
 export type GameRecord = {
@@ -34,6 +42,7 @@ export type GameRecord = {
   clock?: GameClock
   mode?: 'local' | 'bot'
   playVariant?: PlayVariant
+  guidedConfig?: GuidedConfig
   botId?: string
   eveBotWhiteId?: string
   eveBotBlackId?: string

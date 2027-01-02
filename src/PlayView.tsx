@@ -5,10 +5,18 @@ import { Board } from './Board'
 import type { BoardArrow, SquareBadge } from './Board'
 import { botProfiles, getBotById, handicapPresets, loadAdaptiveElo } from './bots'
 import { PieceSvg } from './ChessPieces'
-import { buildMoveTableRows, exportGamePgn, getGameStartMeta, getMaterialState } from './chess'
-import type { Color, GameOutcome, GameRecord, MoveInput, PlayVariant, Square } from './chess'
+import { buildMoveTableRows, exportGamePgn, fromUci, getGameStartMeta, getMaterialState } from './chess'
+import type { Color, GameOutcome, GameRecord, GuidedConfig, GuidedDetailLevel, GuidedFeedbackFrequency, MoveInput, PlayVariant, Square } from './chess'
 import { formatClock, timeLeft } from './clock'
 import { localizeEngineError } from './engine'
+import {
+  buildGuidedDebrief,
+  extractGuidedSrsCandidates,
+  getGuidedSandboxFen,
+  guidedVerdictMeta,
+} from './guidedAnalysis'
+import type { GuidedPendingState, GuidedSrsCandidate, GuidedTurnRecord } from './guidedAnalysis'
+import { buildGuidedRetryHint } from './reviewInsights'
 import { t, translateReason } from './i18n'
 import {
   IconCheck,
@@ -62,6 +70,16 @@ interface PlayViewProps {
   botError: string
   hintBusy: boolean
   coachEval: CoachEval
+  guidedPending?: GuidedPendingState | null
+  guidedTurns?: GuidedTurnRecord[]
+  onGuidedRetry?: () => void
+  onGuidedHint?: () => void
+  onGuidedReveal?: () => void
+  onGuidedAccept?: (useBest?: boolean) => void
+  onGuidedSkipEval?: () => void
+  onGuidedSandboxStep?: (stepIndex: number | null) => void
+  onGuidedManualEvalLast?: () => void
+  onGuidedAddToSrs?: (candidates: GuidedSrsCandidate[]) => number
   evePaused: boolean
   eveDelayMs: number
   onToggleEvePaused: () => void
@@ -76,6 +94,7 @@ interface PlayViewProps {
   onCreateGame: (config: {
     mode: 'local' | 'bot'
     playVariant?: PlayVariant
+    guidedConfig?: GuidedConfig
     botId?: string
     eveBotWhiteId?: string
     eveBotBlackId?: string
@@ -119,6 +138,16 @@ export function PlayView({
   botError,
   hintBusy,
   coachEval,
+  guidedPending = null,
+  guidedTurns = [],
+  onGuidedRetry,
+  onGuidedHint,
+  onGuidedReveal,
+  onGuidedAccept,
+  onGuidedSkipEval,
+  onGuidedSandboxStep,
+  onGuidedManualEvalLast,
+  onGuidedAddToSrs,
   evePaused,
   eveDelayMs,
   onToggleEvePaused,
@@ -153,6 +182,12 @@ export function PlayView({
 
   // Setup form state
   const [setupMode, setSetupMode] = useState<'local' | PlayVariant>(game.mode === 'local' ? 'local' : game.playVariant ?? 'standard')
+  const [guidedFreq, setGuidedFreq] = useState<GuidedFeedbackFrequency>('every')
+  const [guidedDetail, setGuidedDetail] = useState<GuidedDetailLevel>('basic')
+  const [guidedShowEval, setGuidedShowEval] = useState(false)
+  const [guidedAnalysisOpen, setGuidedAnalysisOpen] = useState(false)
+  const [guidedSrsSelected, setGuidedSrsSelected] = useState<number[]>([])
+  const [guidedSrsMsg, setGuidedSrsMsg] = useState('')
   const [sideChoice, setSideChoice] = useState<Color | 'random'>('w')
   const [selectedBotId, setSelectedBotId] = useState<string>(game.botId ?? 'hung')
   const [eveWhiteId, setEveWhiteId] = useState<string>(game.eveBotWhiteId ?? 'hung')
@@ -182,6 +217,57 @@ export function PlayView({
   useEffect(() => {
     setHintMove(null)
   }, [game.id, game.moves.length, replayPly])
+
+  useEffect(() => {
+    setGuidedAnalysisOpen(false)
+  }, [guidedPending?.attemptId])
+
+  const isGuided = game.playVariant === 'guided'
+  const guidedActive = isGuided && guidedPending !== null
+  const guidedFeedback = guidedPending?.feedback ?? null
+  const guidedBestMoveObj =
+    guidedFeedback?.bestUci ? fromUci(guidedFeedback.bestUci) : null
+  const guidedPvUci = guidedFeedback?.candidates[0]?.pvUci ?? (guidedFeedback?.bestUci ? [guidedFeedback.bestUci] : [])
+
+  const guidedHintInfo = useMemo(() => {
+    if (!guidedPending || !guidedFeedback?.bestUci || guidedPending.hintLevel === 0) return null
+    return buildGuidedRetryHint({
+      fenBefore: guidedPending.beforeFen,
+      bestUci: guidedFeedback.bestUci,
+      pv: guidedPvUci,
+      beforeScore: guidedFeedback.beforeScore,
+      level: guidedPending.hintLevel as 1 | 2 | 3,
+      lang,
+    })
+  }, [guidedFeedback, guidedPending, guidedPvUci, lang])
+
+  const displayPosition = useMemo(() => {
+    if (!guidedActive || !guidedPending) return position
+    try {
+      if (guidedPending.sandboxIndex !== null) {
+        return new Chess(getGuidedSandboxFen(guidedPending.beforeFen, guidedPvUci, guidedPending.sandboxIndex))
+      }
+      return new Chess(guidedPending.afterFen)
+    } catch {
+      return position
+    }
+  }, [guidedActive, guidedPending, guidedPvUci, position])
+
+  const guidedDebrief = useMemo(() => {
+    if (!isGuided || !outcome) return null
+    return buildGuidedDebrief(game, guidedTurns)
+  }, [game, guidedTurns, isGuided, outcome])
+
+  const guidedSrsCandidates = useMemo(() => {
+    if (!isGuided || !outcome) return []
+    return extractGuidedSrsCandidates(game, guidedTurns)
+  }, [game, guidedTurns, isGuided, outcome])
+
+  useEffect(() => {
+    if (!guidedSrsCandidates.length) return
+    setGuidedSrsSelected(guidedSrsCandidates.map((c) => c.ply))
+    setGuidedSrsMsg('')
+  }, [guidedSrsCandidates.length, game.id])
 
   const isOver = outcome !== null
   const turn = livePosition.turn()
@@ -236,10 +322,32 @@ export function PlayView({
     }
   }, [hintMove, position, replayPly])
 
-  const arrows: BoardArrow[] = hintMove && replayPly === null
-    ? [{ from: hintMove.from, to: hintMove.to, color: '#58a6ff' }]
-    : []
-  const highlightedSquares: Square[] = hintMove && replayPly === null ? [hintMove.from] : []
+  const arrows: BoardArrow[] = (() => {
+    if (guidedActive && guidedPending) {
+      if (
+        guidedPending.sandboxIndex === null &&
+        guidedBestMoveObj &&
+        (guidedPending.revealed || guidedPending.hintLevel >= 3)
+      ) {
+        return [{ from: guidedBestMoveObj.from, to: guidedBestMoveObj.to, color: '#3fb97c' }]
+      }
+      return []
+    }
+    return hintMove && replayPly === null ? [{ from: hintMove.from, to: hintMove.to, color: '#58a6ff' }] : []
+  })()
+  const highlightedSquares: Square[] = (() => {
+    if (guidedActive && guidedPending) {
+      if (
+        guidedPending.sandboxIndex === null &&
+        guidedBestMoveObj &&
+        (guidedPending.revealed || guidedPending.hintLevel >= 2)
+      ) {
+        return [guidedBestMoveObj.from]
+      }
+      return []
+    }
+    return hintMove && replayPly === null ? [hintMove.from] : []
+  })()
 
   const kingBadges = useMemo(() => {
     const badges: Partial<Record<Square, SquareBadge>> = {}
@@ -470,6 +578,13 @@ export function PlayView({
             onCreateGame({
               mode: isLocal ? 'local' : 'bot',
               ...(!isLocal && { playVariant: setupMode }),
+              ...(setupMode === 'guided' && {
+                guidedConfig: {
+                  feedbackFrequency: guidedFreq,
+                  detailLevel: guidedDetail,
+                  showEvalAfterFeedback: guidedShowEval,
+                },
+              }),
               ...(!isLocal && !isEve && !isAdaptive && { botId: chosen.id }),
               ...(isEve && { eveBotWhiteId: eveWhiteId, eveBotBlackId: eveBlackId }),
               ...(isHandicap && {
@@ -491,6 +606,7 @@ export function PlayView({
               {(
                 [
                   ['standard', 'modeStandard'],
+                  ['guided', null],
                   ['coach', 'modeCoach'],
                   ['test', null],
                   ['opening', 'modeOpening'],
@@ -505,12 +621,62 @@ export function PlayView({
                   type="button"
                   className="chip"
                   aria-pressed={setupMode === id}
-                  onClick={() => setSetupMode(id)}
+                  onClick={() => {
+                    setSetupMode(id)
+                    if (id === 'guided') setTcIdx(-1)
+                  }}
                 >
-                  {key ? t(lang, key) : lang === 'vi' ? 'Thi đấu (không hỗ trợ)' : 'Test (no help)'}
+                  {key
+                    ? t(lang, key)
+                    : id === 'guided'
+                      ? lang === 'vi'
+                        ? 'Học từng nước (Coach)'
+                        : 'Guided (Live Learning)'
+                      : lang === 'vi'
+                        ? 'Thi đấu (không hỗ trợ)'
+                        : 'Test (no help)'}
                 </button>
               ))}
             </div>
+
+            {setupMode === 'guided' && (
+              <div className="guided-config-grid" role="group" aria-label={lang === 'vi' ? 'Cấu hình Học từng nước' : 'Guided Learning settings'}>
+                <label className="field">
+                  {lang === 'vi' ? 'Tần suất phản hồi' : 'Feedback frequency'}
+                  <select
+                    className="select"
+                    value={guidedFreq}
+                    onChange={(e) => setGuidedFreq(e.target.value as GuidedFeedbackFrequency)}
+                  >
+                    <option value="every">{lang === 'vi' ? 'Mỗi nước (khuyên dùng)' : 'Every move (recommended)'}</option>
+                    <option value="mistakes">{lang === 'vi' ? 'Chỉ lỗi đáng chú ý' : 'Significant mistakes only'}</option>
+                    <option value="manual">{lang === 'vi' ? 'Theo yêu cầu' : 'Manual on request'}</option>
+                  </select>
+                </label>
+                <label className="field">
+                  {lang === 'vi' ? 'Mức giải thích' : 'Explanation depth'}
+                  <select
+                    className="select"
+                    value={guidedDetail}
+                    onChange={(e) => setGuidedDetail(e.target.value as GuidedDetailLevel)}
+                  >
+                    <option value="basic">{lang === 'vi' ? 'Cơ bản' : 'Basic'}</option>
+                    <option value="detailed">{lang === 'vi' ? 'Chi tiết' : 'Detailed'}</option>
+                    <option value="self">{lang === 'vi' ? 'Tự luyện (ít tiết lộ)' : 'Self-guided'}</option>
+                  </select>
+                </label>
+                <label className="field" style={{ justifyContent: 'center' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={guidedShowEval}
+                      onChange={(e) => setGuidedShowEval(e.target.checked)}
+                    />
+                    {lang === 'vi' ? 'Hiện điểm eval sau phản hồi' : 'Show eval after feedback'}
+                  </span>
+                </label>
+              </div>
+            )}
 
             <div className="setup-grid">
               {setupMode !== 'local' && setupMode !== 'eve' && setupMode !== 'handicap' && (
@@ -723,7 +889,7 @@ export function PlayView({
           {renderPlayerBar(topColor)}
           <Board
             key={game.id}
-            position={position}
+            position={displayPosition}
             orientation={orientation}
             arrows={arrows}
             highlightedSquares={highlightedSquares}
@@ -736,6 +902,7 @@ export function PlayView({
               !isOver &&
               replayPly === null &&
               !botTurn &&
+              !guidedActive &&
               (!game.clock || clockRunning)
             }
             onMove={onMove}
@@ -824,6 +991,238 @@ export function PlayView({
             </div>
           )}
 
+          {isGuided && !isOver && (
+            <section className="guided-panel" aria-label={lang === 'vi' ? 'Phản hồi học từng nước' : 'Guided move feedback'}>
+              {!guidedPending ? (
+                <>
+                  <div className="guided-header-row">
+                    <strong style={{ fontSize: '0.84rem' }}>
+                      {lang === 'vi' ? 'Học từng nước (Coach)' : 'Guided Learning'}
+                    </strong>
+                    <span className="subtle-text">
+                      {botTurn
+                        ? lang === 'vi'
+                          ? 'Bot đang suy nghĩ…'
+                          : 'Bot is thinking…'
+                        : lang === 'vi'
+                          ? 'Lượt của bạn'
+                          : 'Your turn'}
+                    </span>
+                  </div>
+                  <p className="subtle-text" style={{ margin: 0 }}>
+                    {lang === 'vi'
+                      ? 'Tự nghĩ nước đi trước khi nhận phản hồi. Không lộ đáp án trước khi bạn đi.'
+                      : 'Think through your move before feedback. No answer is shown before you play.'}
+                  </p>
+                  {game.guidedConfig?.feedbackFrequency === 'manual' && game.moves.length > 0 && onGuidedManualEvalLast && (
+                    <div className="guided-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={onGuidedManualEvalLast}
+                      >
+                        {lang === 'vi' ? 'Đánh giá nước vừa đi' : 'Evaluate last move'}
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : guidedPending.status === 'evaluating' ? (
+                <>
+                  <div className="guided-header-row">
+                    <strong style={{ fontSize: '0.84rem' }}>
+                      {lang === 'vi' ? 'Đang đánh giá nước đi…' : 'Evaluating your move…'}
+                    </strong>
+                  </div>
+                  <p className="subtle-text" style={{ margin: 0 }}>
+                    {lang === 'vi'
+                      ? 'Bot đang tạm dừng để chờ bạn xem phản hồi.'
+                      : 'Bot is paused while your move is evaluated.'}
+                  </p>
+                  <div className="guided-actions">
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={onGuidedRetry}>
+                      {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={onGuidedSkipEval}>
+                      {lang === 'vi' ? 'Bỏ qua đánh giá' : 'Skip evaluation'}
+                    </button>
+                  </div>
+                </>
+              ) : guidedFeedback ? (
+                <>
+                  <div className="guided-header-row">
+                    <span className="guided-verdict-badge" data-verdict={guidedFeedback.verdict}>
+                      <span>{guidedVerdictMeta[guidedFeedback.verdict].symbol}</span>
+                      <span>
+                        {lang === 'vi'
+                          ? guidedVerdictMeta[guidedFeedback.verdict].labelVi
+                          : guidedVerdictMeta[guidedFeedback.verdict].labelEn}
+                      </span>
+                    </span>
+                    <span className="subtle-text mono">
+                      {guidedFeedback.playedSan}
+                      {(game.guidedConfig?.showEvalAfterFeedback || guidedPending.revealed) &&
+                      guidedFeedback.afterHumanLabel !== '—'
+                        ? ` · ${guidedFeedback.afterHumanLabel}`
+                        : ''}
+                    </span>
+                  </div>
+
+                  <p style={{ margin: 0, fontSize: '0.84rem', lineHeight: 1.45 }}>
+                    {lang === 'vi'
+                      ? guidedFeedback.preRevealSummaryVi
+                      : guidedFeedback.preRevealSummaryEn}
+                  </p>
+
+                  {guidedHintInfo && !guidedPending.revealed && (
+                    <div className="guided-hint-box" role="note">
+                      {guidedHintInfo.text}
+                    </div>
+                  )}
+
+                  {guidedPending.revealed && (
+                    <div className="guided-hint-box" role="note">
+                      {lang === 'vi'
+                        ? guidedFeedback.postRevealDetailVi
+                        : guidedFeedback.postRevealDetailEn}
+                    </div>
+                  )}
+
+                  <div className="guided-actions">
+                    {!guidedFeedback.isForced && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={onGuidedRetry}>
+                        {lang === 'vi' ? 'Thử lại' : 'Retry'}
+                      </button>
+                    )}
+                    {guidedFeedback.bestUci &&
+                      !guidedPending.revealed &&
+                      (guidedFeedback.verdict === 'inaccuracy' ||
+                        guidedFeedback.verdict === 'mistake' ||
+                        guidedFeedback.verdict === 'blunder') && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={onGuidedHint}
+                        >
+                          {lang === 'vi'
+                            ? `Gợi ý (${Math.min(3, guidedPending.hintLevel + 1)}/3)`
+                            : `Hint (${Math.min(3, guidedPending.hintLevel + 1)}/3)`}
+                        </button>
+                      )}
+                    {guidedFeedback.bestUci &&
+                      !guidedPending.revealed &&
+                      guidedFeedback.verdict !== 'best' &&
+                      guidedFeedback.verdict !== 'forced' && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={onGuidedReveal}
+                        >
+                          {lang === 'vi' ? 'Xem nước tốt nhất' : 'Show best move'}
+                        </button>
+                      )}
+                    {guidedPending.revealed &&
+                      guidedFeedback.bestUci &&
+                      guidedFeedback.bestUci !== guidedFeedback.playedUci && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onGuidedAccept?.(true)}
+                        >
+                          {lang === 'vi' ? 'Dùng nước gợi ý' : 'Play best move'}
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onGuidedAccept?.(false)}
+                    >
+                      {guidedFeedback.verdict === 'ungraded'
+                        ? lang === 'vi'
+                          ? 'Tiếp tục không đánh giá'
+                          : 'Continue ungraded'
+                        : guidedFeedback.verdict === 'inaccuracy' ||
+                            guidedFeedback.verdict === 'mistake' ||
+                            guidedFeedback.verdict === 'blunder'
+                          ? lang === 'vi'
+                            ? 'Chấp nhận nước này'
+                            : 'Accept this move'
+                          : lang === 'vi'
+                            ? 'Tiếp tục ván'
+                            : 'Continue'}
+                    </button>
+                  </div>
+
+                  {guidedFeedback.candidates.length > 0 && (guidedPending.revealed || guidedFeedback.verdict === 'best') && (
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ paddingInline: 0 }}
+                        onClick={() => setGuidedAnalysisOpen((open) => !open)}
+                      >
+                        {guidedAnalysisOpen
+                          ? lang === 'vi'
+                            ? 'Ẩn phân tích'
+                            : 'Hide analysis'
+                          : lang === 'vi'
+                            ? 'Xem phân tích'
+                            : 'Show analysis'}
+                      </button>
+                      {guidedAnalysisOpen && (
+                        <div className="guided-candidates">
+                          {guidedFeedback.candidates.map((cand) => (
+                            <div key={cand.rank} className="guided-candidate-row">
+                              <span className="mono">
+                                {cand.rank}. <strong>{cand.san}</strong>{' '}
+                                <span className="subtle-text">{cand.pvSan}</span>
+                              </span>
+                              <span className="mono subtle-text">{cand.humanScoreLabel}</span>
+                            </div>
+                          ))}
+                          {guidedPvUci.length > 0 && onGuidedSandboxStep && (
+                            <div className="guided-actions" style={{ marginTop: '0.25rem' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={(guidedPending.sandboxIndex ?? 0) <= 0}
+                                onClick={() =>
+                                  onGuidedSandboxStep(Math.max(0, (guidedPending.sandboxIndex ?? 0) - 1))
+                                }
+                              >
+                                ←
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={(guidedPending.sandboxIndex ?? 0) >= guidedPvUci.length}
+                                onClick={() =>
+                                  onGuidedSandboxStep(
+                                    Math.min(guidedPvUci.length, (guidedPending.sandboxIndex ?? 0) + 1),
+                                  )
+                                }
+                              >
+                                →
+                              </button>
+                              {guidedPending.sandboxIndex !== null && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => onGuidedSandboxStep(null)}
+                                >
+                                  {lang === 'vi' ? 'Thoát xem thử' : 'Exit sandbox'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </section>
+          )}
+
           {game.playVariant === 'eve' && !isOver && (
             <div className="toolbar-row">
               <button type="button" className="btn btn-primary btn-sm" onClick={onToggleEvePaused}>
@@ -897,6 +1296,89 @@ export function PlayView({
                 </button>
               </div>
             </div>
+          )}
+
+          {isOver && guidedDebrief && (
+            <section className="guided-debrief" aria-label={lang === 'vi' ? 'Tổng kết học từng nước' : 'Guided debrief'}>
+              <strong style={{ fontSize: '0.86rem' }}>
+                {lang === 'vi' ? 'Tổng kết buổi học (Guided)' : 'Guided Learning Debrief'}
+              </strong>
+              <div className="guided-stats-grid">
+                <div className="guided-stat-cell">
+                  <span className="subtle-text">{lang === 'vi' ? 'Kết quả' : 'Result'}</span>
+                  <div><strong>{lang === 'vi' ? guidedDebrief.resultLabelVi : guidedDebrief.resultLabelEn}</strong></div>
+                </div>
+                <div className="guided-stat-cell">
+                  <span className="subtle-text">{lang === 'vi' ? 'Chính xác lần đầu' : '1st-try accuracy'}</span>
+                  <div>
+                    <strong className="mono">
+                      {guidedDebrief.independentAccuracyPct !== null
+                        ? `${guidedDebrief.independentAccuracyPct}% (${guidedDebrief.analyzedFirstAttempt})`
+                        : '—'}
+                    </strong>
+                  </div>
+                </div>
+                <div className="guided-stat-cell">
+                  <span className="subtle-text">{lang === 'vi' ? 'Đã tự sửa' : 'Corrections'}</span>
+                  <div><strong className="mono">{guidedDebrief.correctionsCount}</strong></div>
+                </div>
+                <div className="guided-stat-cell">
+                  <span className="subtle-text">{lang === 'vi' ? 'Gợi ý / Lộ / Bỏ qua' : 'Hints / Reveals / Skips'}</span>
+                  <div>
+                    <strong className="mono">
+                      {guidedDebrief.hintsUsed} / {guidedDebrief.revealsUsed} / {guidedDebrief.ungradedCount}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              {guidedSrsCandidates.length > 0 && (
+                <>
+                  <strong style={{ fontSize: '0.8rem' }}>
+                    {lang === 'vi' ? 'Đưa sai lầm vào Ván của tôi (SRS)' : 'Add mistakes to Personal SRS'}
+                  </strong>
+                  <div className="guided-srs-list">
+                    {guidedSrsCandidates.map((cand) => (
+                      <label key={cand.ply} className="guided-srs-item">
+                        <input
+                          type="checkbox"
+                          checked={guidedSrsSelected.includes(cand.ply)}
+                          onChange={(e) => {
+                            setGuidedSrsSelected((prev) =>
+                              e.target.checked
+                                ? [...prev, cand.ply]
+                                : prev.filter((p) => p !== cand.ply),
+                            )
+                          }}
+                        />
+                        <span className="mono">
+                          {cand.moveNumber}.{cand.color === 'b' ? '..' : ''} {cand.playedSan} → {cand.bestSan} (-{cand.lossCp} cp)
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="guided-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={guidedSrsSelected.length === 0 || !onGuidedAddToSrs}
+                      onClick={() => {
+                        const chosen = guidedSrsCandidates.filter((c) => guidedSrsSelected.includes(c.ply))
+                        const added = onGuidedAddToSrs?.(chosen) ?? 0
+                        setGuidedSrsMsg(
+                          lang === 'vi'
+                            ? `Đã thêm ${added} thế cờ vào Ván của tôi.`
+                            : `Added ${added} positions to Personal SRS.`,
+                        )
+                      }}
+                    >
+                      {lang === 'vi' ? 'Thêm vào Ván của tôi (SRS)' : 'Add to Personal SRS'}
+                    </button>
+                    {guidedSrsMsg && <span className="subtle-text">{guidedSrsMsg}</span>}
+                  </div>
+                </>
+              )}
+            </section>
           )}
 
           <div className="move-scroll">

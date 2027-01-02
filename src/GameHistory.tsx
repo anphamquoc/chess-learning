@@ -20,7 +20,7 @@ const COLLECTION_PRESETS: Array<{ id: string; vi: string; en: string }> = [
 ]
 
 type ResultFilter = 'all' | 'win' | 'draw' | 'loss' | 'neutral' | 'active' | 'fav'
-type ModeFilter = 'all' | 'bot' | 'local' | 'practice'
+type ModeFilter = 'all' | 'bot' | 'local' | 'practice' | 'guided'
 
 interface GameHistoryProps {
   games: GameRecord[]
@@ -89,9 +89,10 @@ export function GameHistory({
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
     return games.filter((entry) => {
-      if (modeFilter === 'bot' && (entry.mode !== 'bot' || entry.isPractice)) return false
+      if (modeFilter === 'bot' && (entry.mode !== 'bot' || entry.isPractice || entry.playVariant === 'guided')) return false
       if (modeFilter === 'local' && entry.mode === 'bot') return false
       if (modeFilter === 'practice' && !entry.isPractice) return false
+      if (modeFilter === 'guided' && entry.playVariant !== 'guided') return false
       if (collectionFilter !== 'all' && !(entry.collections ?? []).includes(collectionFilter)) return false
       if (resultFilter === 'fav' && !entry.favorite) return false
       const cls = classifyPersonalGameResult(entry)
@@ -390,6 +391,7 @@ export function GameHistory({
           <option value="all">{t(language, 'filterAll')}</option>
           <option value="bot">{t(language, 'filterBot')}</option>
           <option value="local">{t(language, 'filterLocal')}</option>
+          <option value="guided">{language === 'vi' ? 'Học từng nước' : 'Guided'}</option>
           <option value="practice">{language === 'vi' ? 'Luyện tập' : 'Practice'}</option>
         </select>
         <select
@@ -460,6 +462,11 @@ export function GameHistory({
                         {entry.isPractice && (
                           <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
                             {language === 'vi' ? 'Luyện tập' : 'Practice'}
+                          </span>
+                        )}
+                        {entry.playVariant === 'guided' && (
+                          <span className="badge guided-history-badge" style={{ fontSize: '0.7rem' }}>
+                            {language === 'vi' ? 'Học từng nước' : 'Guided'}
                           </span>
                         )}
                         <span>

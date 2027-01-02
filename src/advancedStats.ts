@@ -103,7 +103,7 @@ export function computeAdvancedStats(
   }
 
   for (const game of games) {
-    if (game.isPractice) {
+    if (game.isPractice || game.playVariant === 'guided') {
       excludedPractice += 1
       continue
     }

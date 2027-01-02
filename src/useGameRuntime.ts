@@ -29,9 +29,9 @@ export function useGameRuntime(
   position: Chess,
   enabled: boolean,
   updateGame: (next: GameRecord, expected: GameRecord) => void,
-  options: { evePaused?: boolean; eveDelayMs?: number } = {},
+  options: { evePaused?: boolean; eveDelayMs?: number; botPaused?: boolean } = {},
 ) {
-  const { evePaused = false, eveDelayMs = 900 } = options
+  const { evePaused = false, eveDelayMs = 900, botPaused = false } = options
   const [now, setNow] = useState(Date.now)
   const [botError, setBotError] = useState<{ gameId: string; message: string } | null>(null)
   const [retry, setRetry] = useState(0)
@@ -48,7 +48,7 @@ export function useGameRuntime(
   const isCoach = game.playVariant === 'coach'
   const humanColor = game.playerColor ?? 'w'
   const botTurn = isEve || (game.mode === 'bot' && position.turn() !== humanColor)
-  const botReady = enabled && botTurn && (!game.clock || clockRunning) && (!isEve || !evePaused)
+  const botReady = enabled && botTurn && !botPaused && (!game.clock || clockRunning) && (!isEve || !evePaused)
 
   useEffect(() => {
     if (!enabled || !clockRunning) return
