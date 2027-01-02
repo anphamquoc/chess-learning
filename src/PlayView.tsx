@@ -79,7 +79,7 @@ interface PlayViewProps {
   onGuidedSkipEval?: () => void
   onGuidedSandboxStep?: (stepIndex: number | null) => void
   onGuidedManualEvalLast?: () => void
-  onGuidedAddToSrs?: (candidates: GuidedSrsCandidate[]) => number
+  onGuidedAddToSrs?: (candidates: GuidedSrsCandidate[]) => { added: number; existing: number }
   evePaused: boolean
   eveDelayMs: number
   onToggleEvePaused: () => void
@@ -1061,9 +1061,17 @@ export function PlayView({
                     <span className="subtle-text mono">
                       {guidedFeedback.playedSan}
                       {(game.guidedConfig?.showEvalAfterFeedback || guidedPending.revealed) &&
-                      guidedFeedback.afterHumanLabel !== '—'
-                        ? ` · ${guidedFeedback.afterHumanLabel}`
-                        : ''}
+                      guidedFeedback.isCheckmate
+                        ? lang === 'vi'
+                          ? ' · Chiếu hết'
+                          : ' · Checkmate'
+                        : (game.guidedConfig?.showEvalAfterFeedback || guidedPending.revealed) &&
+                            guidedFeedback.afterHumanLabel !== '—'
+                          ? guidedFeedback.beforeHumanLabel !== '—' &&
+                            guidedFeedback.beforeHumanLabel !== guidedFeedback.afterHumanLabel
+                            ? ` · ${guidedFeedback.beforeHumanLabel} → ${guidedFeedback.afterHumanLabel}`
+                            : ` · ${guidedFeedback.afterHumanLabel}`
+                          : ''}
                     </span>
                   </div>
 
@@ -1319,11 +1327,19 @@ export function PlayView({
                   </div>
                 </div>
                 <div className="guided-stat-cell">
-                  <span className="subtle-text">{lang === 'vi' ? 'Đã tự sửa' : 'Corrections'}</span>
-                  <div><strong className="mono">{guidedDebrief.correctionsCount}</strong></div>
+                  <span className="subtle-text">
+                    {lang === 'vi' ? 'Tự sửa độc lập / Có hỗ trợ' : 'Independent / Assisted fixes'}
+                  </span>
+                  <div>
+                    <strong className="mono">
+                      {guidedDebrief.independentCorrectionsCount} / {guidedDebrief.assistedCorrectionsCount}
+                    </strong>
+                  </div>
                 </div>
                 <div className="guided-stat-cell">
-                  <span className="subtle-text">{lang === 'vi' ? 'Gợi ý / Lộ / Bỏ qua' : 'Hints / Reveals / Skips'}</span>
+                  <span className="subtle-text">
+                    {lang === 'vi' ? 'Lượt gợi ý / Đã lộ / Bỏ qua' : 'Hinted turns / Revealed / Skips'}
+                  </span>
                   <div>
                     <strong className="mono">
                       {guidedDebrief.hintsUsed} / {guidedDebrief.revealsUsed} / {guidedDebrief.ungradedCount}
@@ -1352,7 +1368,11 @@ export function PlayView({
                           }}
                         />
                         <span className="mono">
-                          {cand.moveNumber}.{cand.color === 'b' ? '..' : ''} {cand.playedSan} → {cand.bestSan} (-{cand.lossCp} cp)
+                          {cand.moveNumber}.{cand.color === 'b' ? '..' : ''} {cand.playedSan} → {cand.bestSan} (
+                          {lang === 'vi'
+                            ? cand.scoreTransitionLabelVi ?? `-${cand.lossCp} cp`
+                            : cand.scoreTransitionLabelEn ?? `-${cand.lossCp} cp`}
+                          )
                         </span>
                       </label>
                     ))}
@@ -1364,12 +1384,26 @@ export function PlayView({
                       disabled={guidedSrsSelected.length === 0 || !onGuidedAddToSrs}
                       onClick={() => {
                         const chosen = guidedSrsCandidates.filter((c) => guidedSrsSelected.includes(c.ply))
-                        const added = onGuidedAddToSrs?.(chosen) ?? 0
-                        setGuidedSrsMsg(
-                          lang === 'vi'
-                            ? `Đã thêm ${added} thế cờ vào Ván của tôi.`
-                            : `Added ${added} positions to Personal SRS.`,
-                        )
+                        const res = onGuidedAddToSrs?.(chosen) ?? { added: 0, existing: 0 }
+                        if (res.added > 0 && res.existing === 0) {
+                          setGuidedSrsMsg(
+                            lang === 'vi'
+                              ? `Đã thêm ${res.added} thế cờ mới vào Ván của tôi.`
+                              : `Added ${res.added} new positions to Personal SRS.`,
+                          )
+                        } else if (res.added > 0 && res.existing > 0) {
+                          setGuidedSrsMsg(
+                            lang === 'vi'
+                              ? `Đã thêm ${res.added} mới, ${res.existing} đã có trong Ván của tôi.`
+                              : `Added ${res.added} new, ${res.existing} already in Personal SRS.`,
+                          )
+                        } else {
+                          setGuidedSrsMsg(
+                            lang === 'vi'
+                              ? `0 mới, ${res.existing} đã có trong Ván của tôi.`
+                              : `0 new, ${res.existing} already in Personal SRS.`,
+                          )
+                        }
                       }}
                     >
                       {lang === 'vi' ? 'Thêm vào Ván của tôi (SRS)' : 'Add to Personal SRS'}

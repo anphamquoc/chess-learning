@@ -43,6 +43,8 @@ export type GameRecord = {
   mode?: 'local' | 'bot'
   playVariant?: PlayVariant
   guidedConfig?: GuidedConfig
+  guidedTurns?: unknown[]
+  guidedPending?: unknown | null
   botId?: string
   eveBotWhiteId?: string
   eveBotBlackId?: string

@@ -697,8 +697,20 @@ export function StudyHub({
                           ? lang === 'vi' ? 'Đã xem đáp án' : 'Answer revealed'
                           : lang === 'vi' ? 'Chưa giải' : 'Unsolved'}
                     </span>
-                    {activeMistake.lossCp !== undefined && (
-                      <span className="badge badge-loss">-{activeMistake.lossCp} cp</span>
+                    {(activeMistake.mistakeKind === 'mate_missed' ||
+                      activeMistake.mistakeKind === 'allowed_mate' ||
+                      activeMistake.lossCp !== undefined) && (
+                      <span className="badge badge-loss">
+                        {activeMistake.mistakeKind === 'mate_missed'
+                          ? lang === 'vi'
+                            ? 'Bỏ lỡ chiếu hết'
+                            : 'Missed mate'
+                          : activeMistake.mistakeKind === 'allowed_mate'
+                            ? lang === 'vi'
+                              ? 'Để lộ chiếu hết'
+                              : 'Allowed mate'
+                            : `-${activeMistake.lossCp} cp`}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -855,7 +867,19 @@ export function StudyHub({
                             setSrsStatus('')
                           }}
                         >
-                          <strong>{item.label ?? item.bestMove}</strong>
+                          <strong>
+                            {item.label ??
+                              (item.mistakeKind === 'mate_missed'
+                                ? lang === 'vi'
+                                  ? 'Bỏ lỡ chiếu hết'
+                                  : 'Missed mate'
+                                : item.mistakeKind === 'allowed_mate'
+                                  ? lang === 'vi'
+                                    ? 'Để lộ chiếu hết'
+                                    : 'Allowed mate'
+                                  : item.sourceGameLabel ??
+                                    (lang === 'vi' ? 'Thế cờ cần ôn' : 'Position to review'))}
+                          </strong>
                           <span>{item.source} · {item.mastered ? t(lang, 'srsMastered') : `${item.intervalDays}d`}</span>
                         </button>
                       </li>

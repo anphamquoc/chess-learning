@@ -24,7 +24,7 @@ import {
   saveGuidedPending,
   saveGuidedTurns,
 } from './guidedAnalysis'
-import type { GuidedPendingState, GuidedSrsCandidate, GuidedTurnRecord } from './guidedAnalysis'
+import type { GuidedPendingSnapshot, GuidedPendingState, GuidedSrsCandidate, GuidedTurnRecord } from './guidedAnalysis'
 import { t } from './i18n'
 import {
   IconBook,
@@ -70,7 +70,7 @@ import type { AppSettings } from './settings'
 import { playChessSound } from './sound'
 import { StatsView } from './StatsView'
 import { deleteGame, loadGames, saveGame } from './storage'
-import { deleteMistakesForGame, detachMistakesForGame, upsertMistake } from './mistakes'
+import { deleteMistakesForGame, detachMistakesForGame, loadMistakes, upsertMistake } from './mistakes'
 import { StudyHub } from './StudyHub'
 import { Training } from './Training'
 import { useGameRuntime } from './useGameRuntime'
@@ -154,10 +154,31 @@ export function App() {
   const guidedRequestIdRef = useRef(0)
   const guidedAttemptCounterRef = useRef(0)
   const guidedCommitLockRef = useRef<string | null>(null)
+  const guidedRestoredKeyRef = useRef<string | null>(null)
+  const guidedTurnsRef = useRef<GuidedTurnRecord[]>([])
+  const persistRef = useRef<(next: GameRecord) => void>(() => {})
+  const updateGameRef = useRef<(next: GameRecord, withSound?: boolean) => void>(() => {})
 
   useEffect(
     () => () => {
       guidedEngineRef.current?.dispose()
+    },
+    [],
+  )
+
+  const persistGuidedMetaOnGame = useCallback(
+    (gameId: string, patch: { guidedTurns?: GuidedTurnRecord[]; guidedPending?: GuidedPendingSnapshot | null }) => {
+      const current = activeGame.current
+      if (current.id !== gameId) return
+      const next: GameRecord = {
+        ...current,
+        ...(patch.guidedTurns !== undefined ? { guidedTurns: patch.guidedTurns } : {}),
+        ...(patch.guidedPending !== undefined ? { guidedPending: patch.guidedPending } : {}),
+        updatedAt: new Date().toISOString(),
+      }
+      activeGame.current = next
+      setGame(next)
+      persistRef.current(next)
     },
     [],
   )
@@ -199,14 +220,16 @@ export function App() {
         revealed: existingRevealed,
         sandboxIndex: null,
       })
-      saveGuidedPending(targetGame.id, {
+      const pendingSnapshot: GuidedPendingSnapshot = {
         gameId: targetGame.id,
         ply,
         beforeFen,
         candidateMove,
         hintLevel: existingHintLevel,
         revealed: existingRevealed,
-      })
+      }
+      saveGuidedPending(targetGame.id, pendingSnapshot)
+      persistGuidedMetaOnGame(targetGame.id, { guidedPending: pendingSnapshot })
 
       const analyzeFn = async (fen: string, opts: { depth: number; multiPv?: number; movetimeMs?: number }) => {
         const worker = (guidedEngineRef.current ??= createEngine())
@@ -226,22 +249,27 @@ export function App() {
         if (current.id !== targetGame.id || current.moves.length !== ply) return
 
         const meta = getGuidedTurnMeta(current, ply)
-        setGuidedTurns((prev) => {
-          const next = recordGuidedAttempt({
-            turns: prev,
-            ply,
-            fenBefore: beforeFen,
-            moveNumber: meta.moveNumber,
-            color: meta.color,
-            uci: toUci(candidateMove),
-            verdict: feedback.verdict,
-            lossCp: feedback.lossCp,
-            bestUci: feedback.bestUci,
-            bestPv: feedback.candidates[0]?.pvUci ?? [],
-          })
-          saveGuidedTurns(current.id, next)
-          return next
+        const savedTurns = recordGuidedAttempt({
+          turns: guidedTurnsRef.current,
+          ply,
+          fenBefore: beforeFen,
+          moveNumber: meta.moveNumber,
+          color: meta.color,
+          uci: toUci(candidateMove),
+          verdict: feedback.verdict,
+          lossCp: feedback.lossCp,
+          beforeHumanLabel: feedback.beforeHumanLabel,
+          afterHumanLabel: feedback.afterHumanLabel,
+          missedMate: feedback.missedMate,
+          allowedMate: feedback.allowedMate,
+          missedMateIn: feedback.missedMateIn,
+          bestUci: feedback.bestUci,
+          bestPv: feedback.candidates[0]?.pvUci ?? [],
         })
+        guidedTurnsRef.current = savedTurns
+        setGuidedTurns(savedTurns)
+        saveGuidedTurns(current.id, savedTurns)
+        persistGuidedMetaOnGame(current.id, { guidedTurns: savedTurns })
 
         const isGoodEnough =
           feedback.verdict === 'forced' ||
@@ -256,13 +284,15 @@ export function App() {
           if (guidedCommitLockRef.current !== lockKey) {
             guidedCommitLockRef.current = lockKey
             const uci = toUci(candidateMove)
-            setGuidedTurns((prev) => {
-              const next = markGuidedTurnAccepted(prev, ply, uci, feedback.verdict === 'ungraded')
-              saveGuidedTurns(current.id, next)
-              return next
-            })
-            const nextGame = playMove(current, candidateMove)
-            if (nextGame) updateGame(nextGame, true)
+            const acceptedTurns = markGuidedTurnAccepted(savedTurns, ply, uci, feedback.verdict === 'ungraded')
+            guidedTurnsRef.current = acceptedTurns
+            setGuidedTurns(acceptedTurns)
+            saveGuidedTurns(current.id, acceptedTurns)
+            const nextGame = playMove(
+              { ...current, guidedTurns: acceptedTurns, guidedPending: null },
+              candidateMove,
+            )
+            if (nextGame) updateGameRef.current(nextGame, true)
           }
           return
         }
@@ -279,26 +309,46 @@ export function App() {
         )
       })
     },
-    [],
+    [persistGuidedMetaOnGame],
   )
 
   useEffect(() => {
+    if (loading) return
     if (game.playVariant !== 'guided') {
       guidedRequestIdRef.current += 1
       guidedEngineRef.current?.cancel()
       setGuidedPending(null)
+      guidedTurnsRef.current = []
       setGuidedTurns([])
+      guidedRestoredKeyRef.current = null
       return
     }
-    const loadedTurns = loadGuidedTurns(game.id)
-    setGuidedTurns(loadedTurns)
-    const savedPending = loadGuidedPending(game.id)
+    const localTurns = loadGuidedTurns(game.id)
+    const idbTurns = Array.isArray(game.guidedTurns) ? (game.guidedTurns as GuidedTurnRecord[]) : []
+    const mergedMap = new Map<number, GuidedTurnRecord>()
+    for (const t of localTurns) mergedMap.set(t.ply, t)
+    for (const t of idbTurns) {
+      const existing = mergedMap.get(t.ply)
+      if (!existing || t.attempts.length >= existing.attempts.length) mergedMap.set(t.ply, t)
+    }
+    const mergedTurns = Array.from(mergedMap.values()).sort((a, b) => a.ply - b.ply)
+    guidedTurnsRef.current = mergedTurns
+    setGuidedTurns(mergedTurns)
+    if (mergedTurns.length > 0) saveGuidedTurns(game.id, mergedTurns)
+
+    const savedPending =
+      (game.guidedPending as GuidedPendingSnapshot | null | undefined) ?? loadGuidedPending(game.id)
+    const restoreKey = savedPending ? `${game.id}:${savedPending.ply}:${toUci(savedPending.candidateMove)}` : null
     if (
       savedPending &&
+      restoreKey &&
+      guidedRestoredKeyRef.current !== restoreKey &&
+      !guidedPending &&
       savedPending.gameId === game.id &&
       savedPending.ply === game.moves.length &&
       !gameOutcome(game, buildPosition(game))
     ) {
+      guidedRestoredKeyRef.current = restoreKey
       runGuidedEval(
         game,
         savedPending.ply,
@@ -309,7 +359,7 @@ export function App() {
         true,
       )
     }
-  }, [game.id, game.playVariant])
+  }, [game.id, game.playVariant, dataVersion, loading])
 
   useEffect(() => {
     const unsub = subscribeProgressSyncMeta(setSyncMeta)
@@ -410,6 +460,7 @@ export function App() {
       () => finish('error'),
     )
   }, [])
+  persistRef.current = persist
 
   const playSoundForTransition = useCallback(
     (next: GameRecord) => {
@@ -442,6 +493,7 @@ export function App() {
     },
     [persist, playSoundForTransition],
   )
+  updateGameRef.current = updateGame
 
   const updateFromRuntime = useCallback(
     (next: GameRecord, expected: GameRecord) => {
@@ -493,46 +545,57 @@ export function App() {
   const handleGuidedRetry = useCallback(() => {
     guidedRequestIdRef.current += 1
     guidedEngineRef.current?.cancel()
-    if (guidedPending) saveGuidedPending(guidedPending.gameId, null)
+    guidedRestoredKeyRef.current = null
+    if (guidedPending) {
+      saveGuidedPending(guidedPending.gameId, null)
+      persistGuidedMetaOnGame(guidedPending.gameId, { guidedPending: null })
+    }
     setGuidedPending(null)
-  }, [guidedPending])
+  }, [guidedPending, persistGuidedMetaOnGame])
 
   const handleGuidedHint = useCallback(() => {
     if (!guidedPending || !guidedPending.feedback) return
     const nextLevel = Math.min(3, guidedPending.hintLevel + 1) as 0 | 1 | 2 | 3
-    setGuidedPending((prev) => (prev ? { ...prev, hintLevel: nextLevel } : prev))
-    saveGuidedPending(guidedPending.gameId, {
+    // Level 3 reveals the exact best move/PV and arrow, so it counts as revealed.
+    const nextRevealed = guidedPending.revealed || nextLevel >= 3
+    setGuidedPending((prev) => (prev ? { ...prev, hintLevel: nextLevel, revealed: nextRevealed } : prev))
+    const snap: GuidedPendingSnapshot = {
       gameId: guidedPending.gameId,
       ply: guidedPending.ply,
       beforeFen: guidedPending.beforeFen,
       candidateMove: guidedPending.candidateMove,
       hintLevel: nextLevel,
-      revealed: guidedPending.revealed,
+      revealed: nextRevealed,
+    }
+    saveGuidedPending(guidedPending.gameId, snap)
+    const updatedTurns = markGuidedTurnAssisted(guidedTurnsRef.current, guidedPending.ply, {
+      hintLevel: nextLevel,
+      ...(nextRevealed ? { revealed: true } : {}),
     })
-    setGuidedTurns((prev) => {
-      const next = markGuidedTurnAssisted(prev, guidedPending.ply, { hintLevel: nextLevel })
-      saveGuidedTurns(guidedPending.gameId, next)
-      return next
-    })
-  }, [guidedPending])
+    guidedTurnsRef.current = updatedTurns
+    setGuidedTurns(updatedTurns)
+    saveGuidedTurns(guidedPending.gameId, updatedTurns)
+    persistGuidedMetaOnGame(guidedPending.gameId, { guidedTurns: updatedTurns, guidedPending: snap })
+  }, [guidedPending, persistGuidedMetaOnGame])
 
   const handleGuidedReveal = useCallback(() => {
     if (!guidedPending) return
     setGuidedPending((prev) => (prev ? { ...prev, revealed: true } : prev))
-    saveGuidedPending(guidedPending.gameId, {
+    const snap: GuidedPendingSnapshot = {
       gameId: guidedPending.gameId,
       ply: guidedPending.ply,
       beforeFen: guidedPending.beforeFen,
       candidateMove: guidedPending.candidateMove,
       hintLevel: guidedPending.hintLevel,
       revealed: true,
-    })
-    setGuidedTurns((prev) => {
-      const next = markGuidedTurnAssisted(prev, guidedPending.ply, { revealed: true })
-      saveGuidedTurns(guidedPending.gameId, next)
-      return next
-    })
-  }, [guidedPending])
+    }
+    saveGuidedPending(guidedPending.gameId, snap)
+    const updatedTurns = markGuidedTurnAssisted(guidedTurnsRef.current, guidedPending.ply, { revealed: true })
+    guidedTurnsRef.current = updatedTurns
+    setGuidedTurns(updatedTurns)
+    saveGuidedTurns(guidedPending.gameId, updatedTurns)
+    persistGuidedMetaOnGame(guidedPending.gameId, { guidedTurns: updatedTurns, guidedPending: snap })
+  }, [guidedPending, persistGuidedMetaOnGame])
 
   const handleGuidedAccept = useCallback(
     (useBest = false) => {
@@ -555,14 +618,17 @@ export function App() {
 
       guidedRequestIdRef.current += 1
       guidedEngineRef.current?.cancel()
+      guidedRestoredKeyRef.current = null
       saveGuidedPending(current.id, null)
       setGuidedPending(null)
-      setGuidedTurns((prev) => {
-        const next = markGuidedTurnAccepted(prev, guidedPending.ply, chosenUci, isUngraded)
-        saveGuidedTurns(current.id, next)
-        return next
-      })
-      const nextGame = playMove(current, chosen)
+      const updatedTurns = markGuidedTurnAccepted(guidedTurnsRef.current, guidedPending.ply, chosenUci, isUngraded)
+      guidedTurnsRef.current = updatedTurns
+      setGuidedTurns(updatedTurns)
+      saveGuidedTurns(current.id, updatedTurns)
+      const nextGame = playMove(
+        { ...current, guidedTurns: updatedTurns, guidedPending: null },
+        chosen,
+      )
       if (nextGame) updateGame(nextGame, true)
     },
     [guidedPending, updateGame],
@@ -582,28 +648,31 @@ export function App() {
 
     guidedRequestIdRef.current += 1
     guidedEngineRef.current?.cancel()
+    guidedRestoredKeyRef.current = null
     saveGuidedPending(current.id, null)
     const meta = getGuidedTurnMeta(current, guidedPending.ply)
     const chosenUci = toUci(guidedPending.candidateMove)
-    setGuidedTurns((prev) => {
-      const recorded = recordGuidedAttempt({
-        turns: prev,
-        ply: guidedPending.ply,
-        fenBefore: guidedPending.beforeFen,
-        moveNumber: meta.moveNumber,
-        color: meta.color,
-        uci: chosenUci,
-        verdict: 'ungraded',
-        lossCp: null,
-        bestUci: null,
-        bestPv: [],
-      })
-      const accepted = markGuidedTurnAccepted(recorded, guidedPending.ply, chosenUci, true)
-      saveGuidedTurns(current.id, accepted)
-      return accepted
+    const recorded = recordGuidedAttempt({
+      turns: guidedTurnsRef.current,
+      ply: guidedPending.ply,
+      fenBefore: guidedPending.beforeFen,
+      moveNumber: meta.moveNumber,
+      color: meta.color,
+      uci: chosenUci,
+      verdict: 'ungraded',
+      lossCp: null,
+      bestUci: null,
+      bestPv: [],
     })
+    const accepted = markGuidedTurnAccepted(recorded, guidedPending.ply, chosenUci, true)
+    guidedTurnsRef.current = accepted
+    setGuidedTurns(accepted)
+    saveGuidedTurns(current.id, accepted)
     setGuidedPending(null)
-    const nextGame = playMove(current, guidedPending.candidateMove)
+    const nextGame = playMove(
+      { ...current, guidedTurns: accepted, guidedPending: null },
+      guidedPending.candidateMove,
+    )
     if (nextGame) updateGame(nextGame, true)
   }, [guidedPending, updateGame])
 
@@ -679,22 +748,45 @@ export function App() {
   }, [game])
 
   const handleGuidedAddToSrs = useCallback(
-    (candidates: GuidedSrsCandidate[]): number => {
+    (candidates: GuidedSrsCandidate[]): { added: number; existing: number } => {
+      const existingKeys = new Set(loadMistakes().map((m) => `${m.fen}|${m.bestMove}`))
       let added = 0
+      let existing = 0
       for (const c of candidates) {
-        const item = upsertMistake({
+        const key = `${c.fen}|${c.bestMove}`
+        if (existingKeys.has(key)) {
+          existing += 1
+          continue
+        }
+        const mistakeKind = c.missedMate ? 'mate_missed' : c.allowedMate ? 'allowed_mate' : c.verdict
+        const moveTag = `${c.moveNumber}.${c.color === 'b' ? '..' : ''}${c.playedSan}`
+        // Strictly spoiler-free label: NEVER include bestMove UCI or bestSan!
+        const label = c.missedMate
+          ? lang === 'vi'
+            ? `${moveTag} · Bỏ lỡ chiếu hết`
+            : `${moveTag} · Missed mate`
+          : c.allowedMate
+            ? lang === 'vi'
+              ? `${moveTag} · Để lộ chiếu hết`
+              : `${moveTag} · Allowed mate`
+            : `${moveTag} (${c.verdict})`
+        upsertMistake({
           fen: c.fen,
           bestMove: c.bestMove,
           playedMove: c.playedMove,
-          lossCp: c.lossCp,
+          ...(c.missedMate || c.allowedMate ? {} : { lossCp: c.lossCp }),
+          mistakeKind,
+          objective: c.missedMate ? 'mate' : 'move',
+          label,
           source: 'review',
           sourceGameId: game.id,
           sourceGameLabel: lang === 'vi' ? 'Học từng nước (Guided)' : 'Guided Learning',
           sourcePly: c.ply,
         })
-        if (item) added += 1
+        existingKeys.add(key)
+        added += 1
       }
-      return added
+      return { added, existing }
     },
     [game.id, lang],
   )
@@ -762,6 +854,7 @@ export function App() {
     guidedEngineRef.current?.cancel()
     guidedCommitLockRef.current = null
     setGuidedPending(null)
+    guidedTurnsRef.current = []
     setGuidedTurns([])
     const chosenColor: Color =
       config.playerColor === 'random'
@@ -1297,13 +1390,17 @@ export function App() {
             onResign={() => {
               guidedRequestIdRef.current += 1
               guidedEngineRef.current?.cancel()
+              guidedRestoredKeyRef.current = null
               if (guidedPending) {
                 saveGuidedPending(guidedPending.gameId, null)
                 setGuidedPending(null)
               }
               const current = activeGame.current
               if (current.id !== game.id) return
-              const next = resign(current)
+              const next = resign({
+                ...current,
+                ...(current.playVariant === 'guided' ? { guidedTurns, guidedPending: null } : {}),
+              })
               if (next !== current) updateGame(next, true)
             }}
             onAgreeDraw={() => updateGame(agreeDraw(game), true)}

@@ -254,4 +254,101 @@ describe('guided turn tracking, debrief, SRS, backup & stats isolation', () => {
     expect(stats.includedGames).toBe(0)
     expect(stats.excludedPractice).toBe(1)
   })
+
+  it('GJ26-03 & GJ26-04: hint 3 marks revealed/assisted and missed mate uses typed transition label', async () => {
+    const blackMateFen = 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2'
+    const analyze = vi.fn(async (fen: string): Promise<EngineResult> => {
+      if (fen === blackMateFen) {
+        return {
+          engine: 'Stockfish test',
+          bestMove: 'd8h4',
+          score: { kind: 'mate', value: 1 },
+          pv: ['d8h4'],
+          lines: [{ multipv: 1, score: { kind: 'mate', value: 1 }, pv: ['d8h4'] }],
+        }
+      }
+      return {
+        engine: 'Stockfish test',
+        bestMove: 'd2d3',
+        score: { kind: 'cp', value: -193 },
+        pv: ['d2d3'],
+      }
+    })
+
+    const res = await evaluateGuidedCandidate({
+      beforeFen: blackMateFen,
+      candidateMove: { from: 'a7', to: 'a6' },
+      humanColor: 'b',
+      analyzePosition: analyze,
+    })
+    expect(res.missedMate).toBe(true)
+    expect(res.missedMateIn).toBe(1)
+
+    let turns = recordGuidedAttempt({
+      turns: [],
+      ply: 0,
+      fenBefore: blackMateFen,
+      moveNumber: 2,
+      color: 'b',
+      uci: 'a7a6',
+      verdict: res.verdict,
+      lossCp: res.lossCp,
+      beforeHumanLabel: res.beforeHumanLabel,
+      afterHumanLabel: res.afterHumanLabel,
+      missedMate: res.missedMate,
+      missedMateIn: res.missedMateIn,
+      bestUci: res.bestUci,
+      bestPv: ['d8h4'],
+    })
+    // Simulate Hint 3 revealing the exact move
+    turns = markGuidedTurnAssisted(turns, 0, { hintLevel: 3, revealed: true })
+    turns = recordGuidedAttempt({
+      turns,
+      ply: 0,
+      fenBefore: blackMateFen,
+      moveNumber: 2,
+      color: 'b',
+      uci: 'd8h4',
+      verdict: 'best',
+      lossCp: 0,
+      bestUci: 'd8h4',
+      bestPv: ['d8h4'],
+    })
+    turns = markGuidedTurnAccepted(turns, 0, 'd8h4')
+
+    const game: GameRecord = {
+      ...createGame(),
+      mode: 'bot',
+      playVariant: 'guided',
+      playerColor: 'b',
+      startingFen: blackMateFen,
+    }
+    const debrief = buildGuidedDebrief(game, turns)
+    expect(debrief.revealsUsed).toBe(1)
+    expect(debrief.independentCorrectionsCount).toBe(0)
+    expect(debrief.assistedCorrectionsCount).toBe(1)
+
+    const cands = extractGuidedSrsCandidates(game, turns)
+    expect(cands[0].scoreTransitionLabelVi).toContain('Bỏ lỡ mate-in-1')
+    expect(cands[0].scoreTransitionLabelVi).not.toContain('cp')
+  })
+
+  it('GJ26-06: produces verified teaching explanation for opening central pawn move', async () => {
+    const startFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+    const analyze = vi.fn(async (): Promise<EngineResult> => ({
+      engine: 'Stockfish test',
+      bestMove: 'e2e4',
+      score: { kind: 'cp', value: 30 },
+      pv: ['e2e4', 'e7e5'],
+      lines: [{ multipv: 1, score: { kind: 'cp', value: 30 }, pv: ['e2e4', 'e7e5'] }],
+    }))
+    const res = await evaluateGuidedCandidate({
+      beforeFen: startFen,
+      candidateMove: { from: 'e2', to: 'e4' },
+      humanColor: 'w',
+      analyzePosition: analyze,
+    })
+    expect(res.preRevealSummaryVi).toContain('kiểm soát trung tâm')
+    expect(res.preRevealSummaryEn).toContain('central space')
+  })
 })

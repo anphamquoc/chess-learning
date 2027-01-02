@@ -100,6 +100,12 @@ function normalizeGame(value: unknown): GameRecord {
       }
     }
   }
+  if (Array.isArray(raw.guidedTurns) && raw.guidedTurns.length <= maxMoves) {
+    record.guidedTurns = raw.guidedTurns.filter((item) => object(item) !== null)
+  }
+  if (object(raw.guidedPending) !== null) {
+    record.guidedPending = raw.guidedPending
+  }
   if (typeof raw.botId === 'string' && raw.botId.length <= 32) record.botId = raw.botId
   if (typeof raw.eveBotWhiteId === 'string' && raw.eveBotWhiteId.length <= 32)
     record.eveBotWhiteId = raw.eveBotWhiteId

@@ -61,6 +61,9 @@ export interface GuidedMoveFeedback {
   postRevealDetailEn: string
   isCheckmate: boolean
   isForced: boolean
+  missedMate?: boolean
+  allowedMate?: boolean
+  missedMateIn?: number
   errorMessage?: string
 }
 
@@ -78,6 +81,11 @@ export interface GuidedTurnRecord {
   firstAttemptUci: string
   firstAttemptVerdict: GuidedVerdict
   firstAttemptLossCp: number | null
+  firstAttemptBeforeHumanLabel?: string
+  firstAttemptAfterHumanLabel?: string
+  firstAttemptMissedMate?: boolean
+  firstAttemptAllowedMate?: boolean
+  firstAttemptMissedMateIn?: number
   attempts: GuidedAttemptEntry[]
   hintLevel: 0 | 1 | 2 | 3
   revealed: boolean
@@ -123,6 +131,11 @@ export interface GuidedSrsCandidate {
   playedSan: string
   lossCp: number
   verdict: GuidedVerdict
+  missedMate?: boolean
+  allowedMate?: boolean
+  missedMateIn?: number
+  scoreTransitionLabelVi?: string
+  scoreTransitionLabelEn?: string
 }
 
 export interface GuidedDebriefSummary {
@@ -134,6 +147,8 @@ export interface GuidedDebriefSummary {
   independentGoodCount: number
   independentAccuracyPct: number | null
   correctionsCount: number
+  independentCorrectionsCount: number
+  assistedCorrectionsCount: number
   hintsUsed: number
   revealsUsed: number
   topMistakes: GuidedSrsCandidate[]
@@ -253,6 +268,48 @@ function detectOpponentTacticalReply(afterFen: string, afterPv: readonly string[
  * Generates grounded explanations.
  * INVARIANT: `preRevealSummaryVi` / `preRevealSummaryEn` NEVER contain `bestSan`, `bestUci`, or PV moves.
  */
+function describeVerifiedGoodMove(beforeFen: string, playedSan: string): { vi: string; en: string } | null {
+  try {
+    const chess = new Chess(beforeFen)
+    const mv = chess.move(playedSan)
+    if (!mv) return null
+    if (mv.flags.includes('k') || mv.flags.includes('q')) {
+      return {
+        vi: `Nhập thành (${playedSan}) đưa Vua vào vị trí an toàn và kết nối Xe.`,
+        en: `Castling (${playedSan}) tucks your King into safety and connects the Rooks.`,
+      }
+    }
+    const homeRank = mv.color === 'w' ? '1' : '8'
+    if (mv.piece === 'p' && ['e4', 'd4', 'e5', 'd5'].includes(mv.to)) {
+      return {
+        vi: `${playedSan} kiểm soát trung tâm và mở đường cho các quân nhẹ phát triển.`,
+        en: `${playedSan} claims central space and opens lines for piece development.`,
+      }
+    }
+    if ((mv.piece === 'n' || mv.piece === 'b') && mv.from.endsWith(homeRank) && !mv.to.endsWith(homeRank)) {
+      return {
+        vi: `${playedSan} phát triển quân nhẹ ra ô tích cực, tăng kiểm soát trung tâm.`,
+        en: `${playedSan} develops a minor piece to an active square, contesting the center.`,
+      }
+    }
+    if (chess.inCheck()) {
+      return {
+        vi: `${playedSan} tạo nước chiếu gây áp lực trực tiếp lên Vua đối phương.`,
+        en: `${playedSan} delivers a forcing check against the opponent's King.`,
+      }
+    }
+    if (mv.captured) {
+      return {
+        vi: `${playedSan} là nước ăn quân hợp lý, giữ được cấu trúc và thế cờ thuận lợi.`,
+        en: `${playedSan} is a sound capture that maintains a favorable position.`,
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 function buildGuidedExplanation(params: {
   verdict: GuidedVerdict
   lossCp: number | null
@@ -261,6 +318,7 @@ function buildGuidedExplanation(params: {
   beforeTurn: Color
   afterTurn: Color
   humanColor: Color
+  beforeFen?: string
   afterFen: string
   afterPv?: readonly string[]
   movedTo: string
@@ -283,6 +341,7 @@ function buildGuidedExplanation(params: {
     beforeTurn,
     afterTurn,
     humanColor,
+    beforeFen,
     afterFen,
     afterPv,
     movedTo,
@@ -329,25 +388,40 @@ function buildGuidedExplanation(params: {
     }
   }
   if (verdict === 'best') {
+    const motif = beforeFen ? describeVerifiedGoodMove(beforeFen, playedSan) : null
     return {
-      preRevealSummaryVi: `${playedSan} là lựa chọn tốt nhất (hoặc tương đương tốt nhất) trong thế cờ này.`,
-      preRevealSummaryEn: `${playedSan} is the best (or practically equal to best) move in this position.`,
+      preRevealSummaryVi: motif
+        ? `${motif.vi} Đây là lựa chọn tốt nhất (hoặc tương đương) của engine.`
+        : `${playedSan} là lựa chọn tốt nhất (hoặc tương đương tốt nhất) trong thế cờ này.`,
+      preRevealSummaryEn: motif
+        ? `${motif.en} This is the engine's top choice (or practically equal).`
+        : `${playedSan} is the best (or practically equal to best) move in this position.`,
       postRevealDetailVi: postLineVi,
       postRevealDetailEn: postLineEn,
     }
   }
   if (verdict === 'excellent') {
+    const motif = beforeFen ? describeVerifiedGoodMove(beforeFen, playedSan) : null
     return {
-      preRevealSummaryVi: `${playedSan} là nước rất tốt, gần sát lựa chọn tối ưu của engine.`,
-      preRevealSummaryEn: `${playedSan} is an excellent move, very close to the engine's top choice.`,
+      preRevealSummaryVi: motif
+        ? `${motif.vi} Nước này rất gần lựa chọn tối ưu của engine.`
+        : `${playedSan} là nước rất tốt, gần sát lựa chọn tối ưu của engine.`,
+      preRevealSummaryEn: motif
+        ? `${motif.en} Very close to the engine's top choice.`
+        : `${playedSan} is an excellent move, very close to the engine's top choice.`,
       postRevealDetailVi: postLineVi,
       postRevealDetailEn: postLineEn,
     }
   }
   if (verdict === 'good') {
+    const motif = beforeFen ? describeVerifiedGoodMove(beforeFen, playedSan) : null
     return {
-      preRevealSummaryVi: `${playedSan} là nước ổn và giữ thế cờ an toàn.`,
-      preRevealSummaryEn: `${playedSan} is a solid move that maintains a safe position.`,
+      preRevealSummaryVi: motif
+        ? `${motif.vi} Thế cờ vẫn được giữ an toàn.`
+        : `${playedSan} là nước ổn và giữ thế cờ an toàn.`,
+      preRevealSummaryEn: motif
+        ? `${motif.en} Your position remains solid.`
+        : `${playedSan} is a solid move that maintains a safe position.`,
       postRevealDetailVi: postLineVi,
       postRevealDetailEn: postLineEn,
     }
@@ -538,6 +612,7 @@ export async function evaluateGuidedCandidate(params: {
         beforeTurn,
         afterTurn,
         humanColor,
+        beforeFen,
         afterFen,
         movedTo: candidateMove.to,
         playedSan,
@@ -598,6 +673,22 @@ export async function evaluateGuidedCandidate(params: {
       ungraded: lossCp === null,
     })
 
+    const beforeHumanMate =
+      beforeScore?.kind === 'mate'
+        ? (beforeTurn === humanColor ? beforeScore.value : -beforeScore.value)
+        : null
+    const afterHumanMate =
+      afterScore?.kind === 'mate'
+        ? afterScore.value === 0
+          ? afterTurn === humanColor ? -1 : 1
+          : (afterTurn === humanColor ? afterScore.value : -afterScore.value)
+        : null
+    const missedMate =
+      beforeHumanMate !== null && beforeHumanMate > 0 && (afterHumanMate === null || afterHumanMate <= 0)
+    const allowedMate =
+      afterHumanMate !== null && afterHumanMate < 0 && (beforeHumanMate === null || beforeHumanMate >= 0)
+    const missedMateIn = missedMate && beforeHumanMate !== null ? Math.abs(beforeHumanMate) : undefined
+
     const expl = buildGuidedExplanation({
       verdict,
       lossCp,
@@ -606,6 +697,7 @@ export async function evaluateGuidedCandidate(params: {
       beforeTurn,
       afterTurn,
       humanColor,
+      beforeFen,
       afterFen,
       afterPv,
       movedTo: candidateMove.to,
@@ -631,6 +723,9 @@ export async function evaluateGuidedCandidate(params: {
       ...expl,
       isCheckmate: false,
       isForced: false,
+      ...(missedMate ? { missedMate: true } : {}),
+      ...(allowedMate ? { allowedMate: true } : {}),
+      ...(missedMateIn !== undefined ? { missedMateIn } : {}),
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'guided_eval_error'
@@ -703,10 +798,31 @@ export function recordGuidedAttempt(params: {
   uci: string
   verdict: GuidedVerdict
   lossCp: number | null
+  beforeHumanLabel?: string
+  afterHumanLabel?: string
+  missedMate?: boolean
+  allowedMate?: boolean
+  missedMateIn?: number
   bestUci: string | null
   bestPv: string[]
 }): GuidedTurnRecord[] {
-  const { turns, ply, fenBefore, moveNumber, color, uci, verdict, lossCp, bestUci, bestPv } = params
+  const {
+    turns,
+    ply,
+    fenBefore,
+    moveNumber,
+    color,
+    uci,
+    verdict,
+    lossCp,
+    beforeHumanLabel,
+    afterHumanLabel,
+    missedMate,
+    allowedMate,
+    missedMateIn,
+    bestUci,
+    bestPv,
+  } = params
   const idx = turns.findIndex((t) => t.ply === ply)
   if (idx === -1) {
     return [
@@ -719,6 +835,11 @@ export function recordGuidedAttempt(params: {
         firstAttemptUci: uci,
         firstAttemptVerdict: verdict,
         firstAttemptLossCp: lossCp,
+        ...(beforeHumanLabel ? { firstAttemptBeforeHumanLabel: beforeHumanLabel } : {}),
+        ...(afterHumanLabel ? { firstAttemptAfterHumanLabel: afterHumanLabel } : {}),
+        ...(missedMate ? { firstAttemptMissedMate: true } : {}),
+        ...(allowedMate ? { firstAttemptAllowedMate: true } : {}),
+        ...(missedMateIn !== undefined ? { firstAttemptMissedMateIn: missedMateIn } : {}),
         attempts: [{ uci, verdict, lossCp }],
         hintLevel: 0 as const,
         revealed: false,
@@ -838,6 +959,20 @@ export function extractGuidedSrsCandidates(
     } catch {
       continue
     }
+    const scoreTransitionLabelVi = t.firstAttemptMissedMate
+      ? t.firstAttemptMissedMateIn
+        ? `Bỏ lỡ mate-in-${t.firstAttemptMissedMateIn}${t.firstAttemptAfterHumanLabel ? ` (Mate → ${t.firstAttemptAfterHumanLabel})` : ''}`
+        : `Bỏ lỡ chiếu hết${t.firstAttemptAfterHumanLabel ? ` (Mate → ${t.firstAttemptAfterHumanLabel})` : ''}`
+      : t.firstAttemptAllowedMate
+        ? `Để lộ chiếu hết${t.firstAttemptBeforeHumanLabel && t.firstAttemptAfterHumanLabel ? ` (${t.firstAttemptBeforeHumanLabel} → ${t.firstAttemptAfterHumanLabel})` : ''}`
+        : `-${t.firstAttemptLossCp ?? 0} cp`
+    const scoreTransitionLabelEn = t.firstAttemptMissedMate
+      ? t.firstAttemptMissedMateIn
+        ? `Missed mate-in-${t.firstAttemptMissedMateIn}${t.firstAttemptAfterHumanLabel ? ` (Mate → ${t.firstAttemptAfterHumanLabel})` : ''}`
+        : `Missed mate${t.firstAttemptAfterHumanLabel ? ` (Mate → ${t.firstAttemptAfterHumanLabel})` : ''}`
+      : t.firstAttemptAllowedMate
+        ? `Allowed mate${t.firstAttemptBeforeHumanLabel && t.firstAttemptAfterHumanLabel ? ` (${t.firstAttemptBeforeHumanLabel} → ${t.firstAttemptAfterHumanLabel})` : ''}`
+        : `-${t.firstAttemptLossCp ?? 0} cp`
     out.push({
       ply: t.ply,
       moveNumber: t.moveNumber,
@@ -849,6 +984,11 @@ export function extractGuidedSrsCandidates(
       playedSan: getMoveSan(t.fenBefore, t.firstAttemptUci),
       lossCp: t.firstAttemptLossCp ?? 0,
       verdict: t.firstAttemptVerdict,
+      ...(t.firstAttemptMissedMate ? { missedMate: true } : {}),
+      ...(t.firstAttemptAllowedMate ? { allowedMate: true } : {}),
+      ...(t.firstAttemptMissedMateIn !== undefined ? { missedMateIn: t.firstAttemptMissedMateIn } : {}),
+      scoreTransitionLabelVi,
+      scoreTransitionLabelEn,
     })
   }
   return out.sort((a, b) => b.lossCp - a.lossCp || a.ply - b.ply)
@@ -888,7 +1028,7 @@ export function buildGuidedDebrief(
     ? Math.round((independentGoodCount / analyzed.length) * 100)
     : null
 
-  const correctionsCount = turns.filter((t) => {
+  const isCorrected = (t: GuidedTurnRecord) => {
     const firstBad =
       t.firstAttemptVerdict === 'inaccuracy' ||
       t.firstAttemptVerdict === 'mistake' ||
@@ -898,10 +1038,13 @@ export function buildGuidedDebrief(
       last &&
       (last.verdict === 'best' || last.verdict === 'excellent' || last.verdict === 'good')
     return firstBad && Boolean(endedGood || (t.acceptedUci && t.acceptedUci === t.bestUci))
-  }).length
+  }
+  const independentCorrectionsCount = turns.filter((t) => isCorrected(t) && !t.assisted && !t.revealed).length
+  const assistedCorrectionsCount = turns.filter((t) => isCorrected(t) && (t.assisted || t.revealed)).length
+  const correctionsCount = independentCorrectionsCount + assistedCorrectionsCount
 
   const hintsUsed = turns.filter((t) => t.hintLevel > 0).length
-  const revealsUsed = turns.filter((t) => t.revealed).length
+  const revealsUsed = turns.filter((t) => t.revealed || t.hintLevel >= 3).length
   const topMistakes = extractGuidedSrsCandidates(game, turns).slice(0, 3)
 
   return {
@@ -913,6 +1056,8 @@ export function buildGuidedDebrief(
     independentGoodCount,
     independentAccuracyPct,
     correctionsCount,
+    independentCorrectionsCount,
+    assistedCorrectionsCount,
     hintsUsed,
     revealsUsed,
     topMistakes,
