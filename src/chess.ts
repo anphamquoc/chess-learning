@@ -29,6 +29,8 @@ export type GameRecord = {
   imported?: boolean
   importedResult?: PgnResult
   pgnHeaders?: Record<string, string>
+  rawPgn?: string
+  hasPgnAnnotations?: boolean
   clock?: GameClock
   mode?: 'local' | 'bot'
   playVariant?: PlayVariant
@@ -177,8 +179,11 @@ export function playMove(record: GameRecord, move: MoveInput, now = Date.now()):
   position.move(move)
   let nextClock = clock && clockAfterMove(clock, position.turn() === 'w' ? 'b' : 'w', now)
   if (nextClock && position.isGameOver()) nextClock = { ...nextClock, startedAt: null }
+  const { rawPgn: _raw, hasPgnAnnotations: _ann, ...cleanRecord } = record
+  void _raw
+  void _ann
   return {
-    ...record,
+    ...cleanRecord,
     ...(nextClock && { clock: nextClock }),
     updatedAt: new Date(now).toISOString(),
     moves: [...record.moves, { ...move }],
@@ -312,11 +317,13 @@ export function undoMoves(record: GameRecord, count = 1): GameRecord {
   )
     return record
   const now = Date.now()
-  const { resignedBy: _r, timedOutBy: _t, drawAgreed: _d, importedResult: _ir, ...rest } = record
+  const { resignedBy: _r, timedOutBy: _t, drawAgreed: _d, importedResult: _ir, rawPgn: _raw, hasPgnAnnotations: _ann, ...rest } = record
   void _r
   void _t
   void _d
   void _ir
+  void _raw
+  void _ann
   return {
     ...rest,
     moves: record.moves.slice(0, record.moves.length - removeCount),
@@ -370,7 +377,38 @@ export function getMaterialState(position: Chess): MaterialState {
   }
 }
 
-export function exportGamePgn(record: GameRecord): string {
+export interface PgnAnnotationSummary {
+  hasComments: boolean
+  hasNags: boolean
+  hasVariations: boolean
+  hasAny: boolean
+}
+
+/**
+ * Detects comments (`{...}` or `;...`), NAG glyphs (`$1`), and variations (`(...)`)
+ * in PGN movetext while ignoring bracketed headers and parentheses inside comments.
+ */
+export function detectPgnAnnotations(pgnText: string): PgnAnnotationSummary {
+  const withoutHeaders = pgnText.replace(/^\s*\[[^\]]*\]\s*$/gm, '')
+  const hasComments = /\{[^}]*\}|;[^\r\n]*/.test(withoutHeaders)
+  const withoutComments = withoutHeaders
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/;[^\r\n]*/g, ' ')
+  const hasNags = /\$\d+/.test(withoutComments)
+  const hasVariations = /\([^)]+\)/.test(withoutComments)
+  return {
+    hasComments,
+    hasNags,
+    hasVariations,
+    hasAny: hasComments || hasNags || hasVariations,
+  }
+}
+
+export function exportGamePgn(record: GameRecord, options: { preferRaw?: boolean } = {}): string {
+  const { preferRaw = true } = options
+  if (preferRaw && record.imported && record.rawPgn && record.hasPgnAnnotations) {
+    return record.rawPgn
+  }
   const position = buildPosition(record)
   const outcome = gameOutcome(record, position)
   const result = outcome
@@ -519,6 +557,7 @@ export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en', playerC
   if (importedResult) pgnHeaders.Result = importedResult
 
   const eventTag = pgnHeaders.Event && pgnHeaders.Event !== '?' ? pgnHeaders.Event.slice(0, 40) : undefined
+  const annotations = detectPgnAnnotations(trimmed)
   return {
     ...record,
     moves,
@@ -526,6 +565,8 @@ export function importGamePgn(pgnText: string, lang: 'vi' | 'en' = 'en', playerC
     ...(importedResult && { importedResult }),
     ...(importedResult === '1/2-1/2' && !chess.isGameOver() && { drawAgreed: true }),
     ...(Object.keys(pgnHeaders).length > 0 && { pgnHeaders }),
+    ...(trimmed.length <= 200_000 && { rawPgn: trimmed }),
+    ...(annotations.hasAny && { hasPgnAnnotations: true }),
     imported: true,
     mode: 'local',
     ...(playerColor && { playerColor }),

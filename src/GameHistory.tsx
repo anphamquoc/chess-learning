@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
-import { buildPosition, classifyPersonalGameResult, exportGamePgn, gameOutcome, importGamePgn } from './chess'
+import { useEffect, useMemo, useState } from 'react'
+import { buildPosition, classifyPersonalGameResult, detectPgnAnnotations, exportGamePgn, gameOutcome, importGamePgn } from './chess'
 import type { Color, GameRecord } from './chess'
 import { loadLastGameBackupMeta } from './GameData'
 import { t, translateReason } from './i18n'
 import { IconCheck, IconCopy, IconPlay, IconPlus, IconReview, IconSearch, IconTrash } from './Icons'
 import { countMistakesForGame } from './mistakes'
-import { detectOpening } from './openings'
+import { detectOpening, getOpeningBookVersion, isFullOpeningBookLoaded, loadFullOpeningBook, subscribeOpeningBook } from './openings'
 import { fetchChessComPublicGames, previewBulkPgnImport } from './pgnBatch'
 import type { BulkPgnPreviewResult } from './pgnBatch'
 import type { Language } from './settings'
@@ -60,9 +60,18 @@ export function GameHistory({
   const [draftTags, setDraftTags] = useState('')
   const [draftNotes, setDraftNotes] = useState('')
   const [draftCollections, setDraftCollections] = useState<string[]>([])
+  const [bookVersion, setBookVersion] = useState(getOpeningBookVersion)
   const backupMeta = useMemo(() => loadLastGameBackupMeta(), [])
+  const pgnAnnotations = useMemo(() => detectPgnAnnotations(pgnText), [pgnText])
+
+  useEffect(() => {
+    const unsub = subscribeOpeningBook(() => setBookVersion(getOpeningBookVersion()))
+    if (!isFullOpeningBookLoaded()) void loadFullOpeningBook()
+    return unsub
+  }, [])
 
   const openingMap = useMemo(() => {
+    void bookVersion
     const map = new Map<string, string>()
     for (const entry of games) {
       if (entry.startingFen || entry.moves.length === 0) continue
@@ -70,7 +79,7 @@ export function GameHistory({
       if (op) map.set(entry.id, `${op.eco} ${op.name}`)
     }
     return map
-  }, [games])
+  }, [bookVersion, games])
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -255,6 +264,14 @@ export function GameHistory({
                   </select>
                 </label>
               </>
+            )}
+
+            {importTab !== 'chesscom' && pgnAnnotations.hasAny && (
+              <p className="status-ok" role="status" style={{ fontSize: '0.78rem', margin: 0 }}>
+                {language === 'vi'
+                  ? 'Phát hiện chú thích / NAG / biến phụ trong PGN — app sẽ bảo toàn nguyên văn PGN gốc khi sao chép, đồng thời hiển thị nhánh chính trên bàn cờ.'
+                  : 'Comments / NAGs / variations detected — raw PGN will be preserved verbatim on copy while the mainline is shown on the board.'}
+              </p>
             )}
 
             {bulkPreview && (
@@ -448,6 +465,11 @@ export function GameHistory({
                               : t(language, 'opponentLocal')}
                         </span>
                         {opLabel && <span className="opening-pill">{opLabel}</span>}
+                        {entry.hasPgnAnnotations && (
+                          <span className="badge badge-draw" style={{ fontSize: '0.68rem' }}>
+                            {language === 'vi' ? 'PGN có chú thích' : 'Annotated PGN'}
+                          </span>
+                        )}
                         {entry.timeControlLabel && <span className="subtle-text mono">{entry.timeControlLabel}</span>}
                       </div>
                       <span className="game-row-meta">

@@ -142,7 +142,7 @@ test('GJ14-03 & GJ14-04: Neutral PGN is excluded from personal win rate and Dash
 
   await page.goto('/#/dashboard')
   await expect(page.getByText(/1 hoàn thành · 0 đang chơi/)).toBeVisible()
-  await expect(page.getByText(/0T · 0H · 0B \(1 trung lập\)/)).toBeVisible()
+  await expect(page.getByText(/0T · 0H · 0B · 1 trung lập/)).toBeVisible()
   await expect(page.getByText(/Lịch sử ván lưu cục bộ \(IndexedDB\)/)).toBeVisible()
 
   await page.goto('/#/history')
@@ -153,5 +153,5 @@ test('GJ14-03 & GJ14-04: Neutral PGN is excluded from personal win rate and Dash
 
   await page.goto('/#/dashboard')
   await expect(page.getByText(/100%/)).toBeVisible()
-  await expect(page.getByText(/1T · 0H · 0B \(1 trung lập\)/)).toBeVisible()
+  await expect(page.getByText(/1T · 0H · 0B · 1 trung lập/)).toBeVisible()
 })

@@ -12,8 +12,10 @@ import {
   computeOpeningStats,
   detectOpening,
   getOpeningBook,
+  getOpeningBookVersion,
   getOpeningContinuations,
   loadFullOpeningBook,
+  subscribeOpeningBook,
 } from './openings'
 import type { OpeningEntry } from './openings'
 import type { AppSettings } from './settings'
@@ -136,19 +138,15 @@ export function Repertoire({
   const [search, setSearch] = useState('')
   const [ecoVol, setEcoVol] = useState<'all' | 'A' | 'B' | 'C' | 'D' | 'E'>('all')
   const [visibleLimit, setVisibleLimit] = useState(60)
-  const [bookVersion, setBookVersion] = useState(0)
+  const [bookVersion, setBookVersion] = useState(getOpeningBookVersion)
   const [treeColor, setTreeColor] = useState<'all' | Color>('all')
   const [treeSource, setTreeSource] = useState<'all' | 'bot' | 'local' | 'imported'>('all')
   const [treeDays, setTreeDays] = useState<7 | 30 | 90 | 'all'>('all')
 
   useEffect(() => {
-    let active = true
-    void loadFullOpeningBook().then(() => {
-      if (active) setBookVersion((v) => v + 1)
-    })
-    return () => {
-      active = false
-    }
+    const unsub = subscribeOpeningBook(() => setBookVersion(getOpeningBookVersion()))
+    void loadFullOpeningBook()
+    return unsub
   }, [])
 
   // Trainer state
@@ -298,6 +296,12 @@ export function Repertoire({
     try {
       appStorage.removeItem(keyPrefix + id)
       if (lineId === id) reset()
+      if (drillLine?.id === id) {
+        setDrillLine(null)
+        setDrillAlternativeFen(null)
+        setDrillPly(0)
+        setDrillStatus('')
+      }
       setSaved(readSavedLines())
     } catch {
       setSaveError(t(lang, 'saveError'))
@@ -457,10 +461,26 @@ export function Repertoire({
                 <div className="field">
                   <span>{t(lang, 'drillSide')}</span>
                   <div className="theme-swatches">
-                    <button type="button" className="btn btn-secondary btn-sm" aria-pressed={drillSide === 'w'} onClick={() => setDrillSide('w')}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      aria-pressed={drillSide === 'w'}
+                      onClick={() => {
+                        setDrillSide('w')
+                        setDrillStatus('')
+                      }}
+                    >
                       {t(lang, 'white')}
                     </button>
-                    <button type="button" className="btn btn-secondary btn-sm" aria-pressed={drillSide === 'b'} onClick={() => setDrillSide('b')}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      aria-pressed={drillSide === 'b'}
+                      onClick={() => {
+                        setDrillSide('b')
+                        setDrillStatus('')
+                      }}
+                    >
                       {t(lang, 'black')}
                     </button>
                   </div>
@@ -471,12 +491,23 @@ export function Repertoire({
                     : `Coverage: ${repCoverage.remembered} remembered · ${repCoverage.due} due · ${repCoverage.unseen} unpracticed`}
                 </div>
                 {drillLine && (
-                  <div className="srs-grid">
-                    {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
-                      <button key={r} type="button" className="btn btn-secondary btn-sm" onClick={() => gradeDrillLine(r)}>
-                        {t(lang, r === 'again' ? 'srsAgain' : r === 'hard' ? 'srsHard' : r === 'good' ? 'srsGood' : 'srsEasy')}
-                      </button>
-                    ))}
+                  <div className="field" style={{ gap: '0.3rem' }}>
+                    <span className="subtle-text" style={{ fontSize: '0.72rem' }}>
+                      {drillPly >= drillLine.moves.length
+                        ? lang === 'vi'
+                          ? 'Hoàn thành biến — chọn lịch ôn tiếp theo:'
+                          : 'Line completed — choose next review interval:'
+                        : lang === 'vi'
+                          ? 'Tự đánh giá lịch ôn (chưa hoàn thành biến):'
+                          : 'Self-rate schedule (line not finished yet):'}
+                    </span>
+                    <div className="srs-grid">
+                      {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
+                        <button key={r} type="button" className="btn btn-secondary btn-sm" onClick={() => gradeDrillLine(r)}>
+                          {t(lang, r === 'again' ? 'srsAgain' : r === 'hard' ? 'srsHard' : r === 'good' ? 'srsGood' : 'srsEasy')}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {drillStatus && (

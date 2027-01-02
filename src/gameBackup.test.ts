@@ -27,6 +27,15 @@ describe('game backup validation', () => {
     expect(restored[0].pgnHeaders?.Event).toBe('QA v13')
   })
 
+  it('preserves rawPgn and hasPgnAnnotations across backup validation (GJ24-01)', () => {
+    const raw =
+      '[Event "QA v24"]\n[Result "1-0"]\n\n1. e4 $1 {Center control} (1. d4 d5) e5 1-0'
+    const imported = importGamePgn(raw, 'vi')
+    const restored = readBackup(JSON.stringify({ version: 1, games: [imported] }))
+    expect(restored[0].hasPgnAnnotations).toBe(true)
+    expect(restored[0].rawPgn).toBe(raw)
+  })
+
   it('rejects unsupported future backup versions and duplicate IDs', () => {
     const game = createGame()
     expect(() => readBackup(JSON.stringify({ version: 99, games: [game] }))).toThrow('Unsupported backup version')

@@ -27,7 +27,7 @@ import {
   IconVolume,
   IconVolumeOff,
 } from './Icons'
-import { detectOpening, getOpeningBook } from './openings'
+import { detectOpening, getOpeningBook, getOpeningBookVersion, isFullOpeningBookLoaded, loadFullOpeningBook, subscribeOpeningBook } from './openings'
 import type { AppSettings, BoardSize } from './settings'
 import type { CoachEval } from './useGameRuntime'
 
@@ -187,7 +187,18 @@ export function PlayView({
   const turn = livePosition.turn()
   const visiblePly = replayPly ?? notation.length
   const material = useMemo(() => getMaterialState(position), [position])
-  const opening = useMemo(() => (game.startingFen ? null : detectOpening(notation)), [game.startingFen, notation])
+  const [bookVersion, setBookVersion] = useState(getOpeningBookVersion)
+
+  useEffect(() => {
+    const unsub = subscribeOpeningBook(() => setBookVersion(getOpeningBookVersion()))
+    if (!isFullOpeningBookLoaded()) void loadFullOpeningBook()
+    return unsub
+  }, [])
+
+  const opening = useMemo(() => {
+    void bookVersion
+    return game.startingFen ? null : detectOpening(notation)
+  }, [bookVersion, game.startingFen, notation])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

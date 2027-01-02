@@ -121,6 +121,10 @@ function normalizeGame(value: unknown): GameRecord {
     if (Object.keys(cleanHeaders).length > 0) record.pgnHeaders = cleanHeaders
   }
   if (raw.favorite === true) record.favorite = true
+  if (raw.hasPgnAnnotations === true) record.hasPgnAnnotations = true
+  if (typeof raw.rawPgn === 'string' && raw.rawPgn.length > 0 && raw.rawPgn.length <= 200_000) {
+    record.rawPgn = raw.rawPgn
+  }
   if (raw.isPractice === true) record.isPractice = true
   if (raw.practiceGoal === 'win' || raw.practiceGoal === 'draw' || raw.practiceGoal === 'best') {
     record.practiceGoal = raw.practiceGoal

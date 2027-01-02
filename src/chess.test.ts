@@ -7,6 +7,7 @@ import {
   buildPosition,
   classifyPersonalGameResult,
   createGame,
+  detectPgnAnnotations,
   exportGamePgn,
   gameOutcome,
   getGameStartMeta,
@@ -437,6 +438,51 @@ describe('local chess games', () => {
       { moveNumber: 1, whitePly: 0, blackPly: 1 },
       { moveNumber: 2, whitePly: 2, blackPly: 3 },
     ])
+  })
+
+  it('detects and preserves raw PGN comments, NAGs, variations, and UTF-8 across import/export (GJ24-01)', () => {
+    const annotated = [
+      '[Event "QA v24 annotated"]',
+      '[Site "QA"]',
+      '[Date "2027.01.02"]',
+      '[Round "1"]',
+      '[White "QA v24 White"]',
+      '[Black "QA v24 Black"]',
+      '[Result "1-0"]',
+      '',
+      '1. e4 $1 {Center control · Kiểm soát trung tâm} (1. d4 d5 (1... Nf6)) e5 2. Nf3 Nc6 3. Bb5 a6 1-0',
+    ].join('\n')
+
+    expect(detectPgnAnnotations(annotated)).toEqual({
+      hasComments: true,
+      hasNags: true,
+      hasVariations: true,
+      hasAny: true,
+    })
+
+    const plain = '[Event "Plain (friendly)"]\n[Result "1-0"]\n\n1. e4 e5 1-0'
+    expect(detectPgnAnnotations(plain).hasAny).toBe(false)
+
+    const imported = importGamePgn(annotated, 'vi')
+    expect(imported.hasPgnAnnotations).toBe(true)
+    expect(imported.rawPgn).toBe(annotated)
+    expect(imported.moves).toHaveLength(6)
+
+    const exported = exportGamePgn(imported)
+    expect(exported).toContain('$1')
+    expect(exported).toContain('{Center control · Kiểm soát trung tâm}')
+    expect(exported).toContain('(1. d4 d5 (1... Nf6))')
+    expect(exported).toContain('[Result "1-0"]')
+
+    // Explicit mainline-only export omits annotations
+    const mainline = exportGamePgn(imported, { preferRaw: false })
+    expect(mainline).not.toContain('$1')
+    expect(mainline).not.toContain('{Center control')
+
+    // Mutating moves clears stale rawPgn
+    const edited = undoMoves(imported, 1)
+    expect(edited.rawPgn).toBeUndefined()
+    expect(edited.hasPgnAnnotations).toBeUndefined()
   })
 })
 describe('dashboard game categories', () => {

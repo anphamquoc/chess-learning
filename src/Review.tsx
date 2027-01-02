@@ -25,7 +25,7 @@ import {
 import { loadMistakes, upsertMistake } from './mistakes'
 import { saveNote } from './notebook'
 import { pinPersonalPuzzle } from './puzzleStore'
-import { detectOpening } from './openings'
+import { detectOpening, getOpeningBookVersion, isFullOpeningBookLoaded, loadFullOpeningBook, subscribeOpeningBook } from './openings'
 import {
   MIN_PERFORMANCE_SAMPLE,
   REVIEW_METHOD_VERSION,
@@ -113,6 +113,13 @@ export function Review({
   const [momentTab, setMomentTab] = useState<'highlights' | 'key' | 'all'>('highlights')
   const [sideFilter, setSideFilter] = useState<CriticalSideFilter>(userColor ? 'user' : 'both')
   const [srsVersion, setSrsVersion] = useState(0)
+  const [bookVersion, setBookVersion] = useState(getOpeningBookVersion)
+
+  useEffect(() => {
+    const unsub = subscribeOpeningBook(() => setBookVersion(getOpeningBookVersion()))
+    if (!isFullOpeningBookLoaded()) void loadFullOpeningBook()
+    return unsub
+  }, [])
 
   // Free analysis sandbox state
   const startSandboxFen = sanitizeFenCastling(initialFen ?? buildPosition(game, game.moves.length).fen())
@@ -137,7 +144,10 @@ export function Review({
   const startMeta = useMemo(() => getGameStartMeta(game), [game])
   const notation = useMemo(() => livePosition.history(), [livePosition])
   const moveRows = useMemo(() => buildMoveTableRows(notation.length, startMeta), [notation.length, startMeta])
-  const reviewOpening = useMemo(() => detectOpening(notation), [notation])
+  const reviewOpening = useMemo(() => {
+    void bookVersion
+    return detectOpening(notation)
+  }, [bookVersion, notation])
   const position = useMemo(() => buildPosition(game, ply), [game, ply])
   const played = game.moves[ply]
   const signature = `${position.fen()} ${played ? toUci(played) : ''}`

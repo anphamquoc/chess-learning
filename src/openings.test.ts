@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { importGamePgn } from './chess'
-import { buildPersonalOpeningTree, canonicalPositionKey, detectOpening, getOpeningContinuations } from './openings'
+import {
+  buildPersonalOpeningTree,
+  canonicalPositionKey,
+  detectOpening,
+  getOpeningBookVersion,
+  getOpeningContinuations,
+  subscribeOpeningBook,
+} from './openings'
 
 describe('opening explorer', () => {
   it('detects the most specific matching ECO opening', () => {
@@ -55,5 +62,12 @@ describe('opening explorer', () => {
     // Different castling rights must stay distinct
     const diffCastling = canonicalPositionKey('rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R w - - 2 3')
     expect(diffCastling).not.toBe(key)
+  })
+
+  it('exposes opening book version and supports subscribe/unsubscribe (GJ24-02)', () => {
+    expect(typeof getOpeningBookVersion()).toBe('number')
+    const unsub = subscribeOpeningBook(() => {})
+    expect(typeof unsub).toBe('function')
+    unsub()
   })
 })

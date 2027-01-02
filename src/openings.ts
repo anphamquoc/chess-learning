@@ -287,9 +287,27 @@ export const openingBook: readonly OpeningEntry[] = [
 
 let activeBook: OpeningEntry[] = [...openingBook]
 let fullBookPromise: Promise<OpeningEntry[]> | null = null
+let openingBookVersion = 0
+let fullBookLoaded = false
+const bookListeners = new Set<() => void>()
 
 export function getOpeningBook(): readonly OpeningEntry[] {
   return activeBook
+}
+
+export function getOpeningBookVersion(): number {
+  return openingBookVersion
+}
+
+export function isFullOpeningBookLoaded(): boolean {
+  return fullBookLoaded
+}
+
+export function subscribeOpeningBook(listener: () => void): () => void {
+  bookListeners.add(listener)
+  return () => {
+    bookListeners.delete(listener)
+  }
 }
 
 export async function loadFullOpeningBook(): Promise<OpeningEntry[]> {
@@ -313,6 +331,9 @@ export async function loadFullOpeningBook(): Promise<OpeningEntry[]> {
         }
       })
       activeBook = expanded
+      fullBookLoaded = true
+      openingBookVersion += 1
+      for (const listener of bookListeners) listener()
       return activeBook
     })
     .catch(() => activeBook)
