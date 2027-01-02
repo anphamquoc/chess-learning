@@ -70,16 +70,21 @@ export function GameHistory({
     return unsub
   }, [])
 
-  const openingMap = useMemo(() => {
+  const ecoReady = useMemo(() => {
     void bookVersion
+    return isFullOpeningBookLoaded()
+  }, [bookVersion])
+
+  const openingMap = useMemo(() => {
     const map = new Map<string, string>()
+    if (!ecoReady) return map
     for (const entry of games) {
       if (entry.startingFen || entry.moves.length === 0) continue
       const op = detectOpening(buildPosition(entry).history())
       if (op) map.set(entry.id, `${op.eco} ${op.name}`)
     }
     return map
-  }, [bookVersion, games])
+  }, [ecoReady, games])
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -464,7 +469,13 @@ export function GameHistory({
                               ? `${entry.pgnHeaders.White} vs ${entry.pgnHeaders.Black}`
                               : t(language, 'opponentLocal')}
                         </span>
-                        {opLabel && <span className="opening-pill">{opLabel}</span>}
+                        {opLabel ? (
+                          <span className="opening-pill">{opLabel}</span>
+                        ) : !ecoReady && !entry.startingFen && entry.moves.length > 0 ? (
+                          <span className="opening-pill subtle-text">
+                            {language === 'vi' ? 'Đang xác định khai cuộc…' : 'Identifying opening…'}
+                          </span>
+                        ) : null}
                         {entry.hasPgnAnnotations && (
                           <span className="badge badge-draw" style={{ fontSize: '0.68rem' }}>
                             {language === 'vi' ? 'PGN có chú thích' : 'Annotated PGN'}

@@ -144,10 +144,14 @@ export function Review({
   const startMeta = useMemo(() => getGameStartMeta(game), [game])
   const notation = useMemo(() => livePosition.history(), [livePosition])
   const moveRows = useMemo(() => buildMoveTableRows(notation.length, startMeta), [notation.length, startMeta])
-  const reviewOpening = useMemo(() => {
+  const ecoReady = useMemo(() => {
     void bookVersion
+    return isFullOpeningBookLoaded()
+  }, [bookVersion])
+  const reviewOpening = useMemo(() => {
+    if (!ecoReady) return null
     return detectOpening(notation)
-  }, [bookVersion, notation])
+  }, [ecoReady, notation])
   const position = useMemo(() => buildPosition(game, ply), [game, ply])
   const played = game.moves[ply]
   const signature = `${position.fen()} ${played ? toUci(played) : ''}`
@@ -756,10 +760,16 @@ export function Review({
                 {t(lang, 'freeAnalysis')}
               </button>
             </div>
-            {mode === 'review' && reviewOpening && (
-              <span className="opening-pill">
-                <strong>{reviewOpening.eco}</strong> {reviewOpening.name}
-              </span>
+            {mode === 'review' && (
+              reviewOpening ? (
+                <span className="opening-pill">
+                  <strong>{reviewOpening.eco}</strong> {reviewOpening.name}
+                </span>
+              ) : !ecoReady && !game.startingFen && notation.length > 0 ? (
+                <span className="opening-pill subtle-text">
+                  {lang === 'vi' ? 'Đang xác định khai cuộc…' : 'Identifying opening…'}
+                </span>
+              ) : null
             )}
           </div>
         </div>

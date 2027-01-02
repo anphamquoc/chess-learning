@@ -60,6 +60,9 @@ test('GJ24-02: History automatically hydrates full ECO opening label (C70 Morphy
   // Reload directly on /#/history without ever opening /#/repertoire
   await page.goto('/#/history')
   await page.reload()
+  // Never flash provisional C60 while full ECO book is still loading
+  await expect(page.getByText('C60 Ruy Lopez')).toHaveCount(0)
+  await expect(page.getByText('Đang xác định khai cuộc…')).toBeVisible()
   await expect(page.getByText('C70 Ruy Lopez: Morphy Defense')).toBeVisible({ timeout: 10_000 })
 
   // Visiting Repertoire and coming back keeps the exact same label
